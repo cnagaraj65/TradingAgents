@@ -153,6 +153,15 @@ class TradingAgentsGraph:
             if effort:
                 kwargs["effort"] = effort
 
+        # Pass timeout and max_retries for all providers if set
+        timeout = self.config.get("timeout")
+        if timeout is not None:
+            kwargs["timeout"] = timeout
+
+        max_retries = self.config.get("max_retries")
+        if max_retries is not None:
+            kwargs["max_retries"] = max_retries
+
         return kwargs
 
     def _create_tool_nodes(self) -> Dict[str, ToolNode]:

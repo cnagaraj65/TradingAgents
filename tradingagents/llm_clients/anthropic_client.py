@@ -6,18 +6,12 @@ from .base_client import BaseLLMClient, normalize_content
 from .validators import validate_model
 
 _PASSTHROUGH_KWARGS = (
-    "timeout", "max_retries", "api_key", "max_tokens",
-    "callbacks", "http_client", "http_async_client", "effort",
+    "max_tokens", "callbacks", "effort",
 )
 
 
 class NormalizedChatAnthropic(ChatAnthropic):
-    """ChatAnthropic with normalized content output.
-
-    Claude models with extended thinking or tool use return content as a
-    list of typed blocks. This normalizes to string for consistent
-    downstream handling.
-    """
+    """ChatAnthropic with normalized content output."""
 
     def invoke(self, input, config=None, **kwargs):
         return normalize_content(super().invoke(input, config, **kwargs))
@@ -32,10 +26,20 @@ class AnthropicClient(BaseLLMClient):
     def get_llm(self) -> Any:
         """Return configured ChatAnthropic instance."""
         self.warn_if_unknown_model()
-        llm_kwargs = {"model": self.model}
+
+        llm_kwargs = {
+            "model": self.model,
+            "default_request_timeout": self.kwargs.get("timeout", 600),
+            "max_retries": self.kwargs.get("max_retries", 3),
+            "streaming": True,  # keeps TCP connection alive on long multi-agent runs
+        }
 
         if self.base_url:
-            llm_kwargs["base_url"] = self.base_url
+            llm_kwargs["anthropic_api_url"] = self.base_url
+
+        api_key = self.kwargs.get("api_key")
+        if api_key:
+            llm_kwargs["anthropic_api_key"] = api_key
 
         for key in _PASSTHROUGH_KWARGS:
             if key in self.kwargs:
