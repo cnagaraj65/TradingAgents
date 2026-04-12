@@ -1,23 +1,26 @@
 from tradingagents.graph.trading_graph import TradingAgentsGraph
 from tradingagents.default_config import DEFAULT_CONFIG
 
+import os
 from dotenv import load_dotenv
 
-# Load environment variables from .env file
-load_dotenv()
+# Load environment variables from parent project .env (has valid API keys)
+load_dotenv(os.path.join(os.path.dirname(__file__), "..", ".env"))
 
 # Create a custom config
 config = DEFAULT_CONFIG.copy()
-config["deep_think_llm"] = "gpt-5.4-mini"  # Use a different model
-config["quick_think_llm"] = "gpt-5.4-mini"  # Use a different model
-config["max_debate_rounds"] = 1  # Increase debate rounds
+config["llm_provider"] = "anthropic"
+config["backend_url"] = None  # Clear OpenAI default URL so Anthropic uses its own endpoint
+config["deep_think_llm"] = "claude-sonnet-4-6"         # Complex reasoning (analysts, researchers)
+config["quick_think_llm"] = "claude-haiku-4-5-20251001"  # Fast tasks (routing, summaries)
+config["max_debate_rounds"] = 1
 
-# Configure data vendors (default uses yfinance, no extra API keys needed)
+# Configure data vendors (yfinance = free, no extra API keys needed)
 config["data_vendors"] = {
-    "core_stock_apis": "yfinance",           # Options: alpha_vantage, yfinance
-    "technical_indicators": "yfinance",      # Options: alpha_vantage, yfinance
-    "fundamental_data": "yfinance",          # Options: alpha_vantage, yfinance
-    "news_data": "yfinance",                 # Options: alpha_vantage, yfinance
+    "core_stock_apis": "yfinance",
+    "technical_indicators": "yfinance",
+    "fundamental_data": "yfinance",
+    "news_data": "yfinance",
 }
 
 # Initialize with custom config
