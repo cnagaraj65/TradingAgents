@@ -1,4 +1,6 @@
+import io
 import os
+import re
 import sys
 import threading
 import queue
@@ -16,6 +18,172 @@ sys.path.insert(0, os.path.dirname(__file__))
 
 from tradingagents.graph.trading_graph import TradingAgentsGraph
 from tradingagents.default_config import DEFAULT_CONFIG
+
+# ── Word document builder ─────────────────────────────────────────────────────
+def _md_to_doc(doc, text: str):
+    """
+    Write markdown text into a python-docx Document, handling the most
+    common formatting produced by the LLM agents:
+      ## / ### headings, **bold**, bullet lists (- / *), plain paragraphs,
+      and markdown tables (| col | col |).
+    """
+    from docx.shared import Pt
+    from docx.enum.text import WD_ALIGN_PARAGRAPH
+
+    def _add_run_with_bold(para, line: str):
+        """Render inline **bold** spans inside a paragraph."""
+        parts = re.split(r"(\*\*[^*]+\*\*)", line)
+        for part in parts:
+            if part.startswith("**") and part.endswith("**"):
+                run = para.add_run(part[2:-2])
+                run.bold = True
+            else:
+                para.add_run(part)
+
+    def _is_table_row(line: str) -> bool:
+        return line.startswith("|") and line.endswith("|")
+
+    def _is_separator_row(line: str) -> bool:
+        return _is_table_row(line) and re.match(r"^\|[-| :]+\|$", line)
+
+    lines = text.splitlines()
+    i = 0
+    while i < len(lines):
+        line = lines[i].rstrip()
+
+        # ── Heading 2
+        if line.startswith("## "):
+            doc.add_heading(line[3:].strip(), level=2)
+
+        # ── Heading 3
+        elif line.startswith("### "):
+            doc.add_heading(line[4:].strip(), level=3)
+
+        # ── Heading 1
+        elif line.startswith("# "):
+            doc.add_heading(line[2:].strip(), level=1)
+
+        # ── Markdown table: collect all consecutive table lines
+        elif _is_table_row(line):
+            table_lines = []
+            while i < len(lines) and _is_table_row(lines[i].rstrip()):
+                table_lines.append(lines[i].rstrip())
+                i += 1
+            # filter out separator rows
+            data_rows = [r for r in table_lines if not _is_separator_row(r)]
+            if data_rows:
+                cols = [c.strip() for c in data_rows[0].strip("|").split("|")]
+                tbl = doc.add_table(rows=len(data_rows), cols=len(cols))
+                tbl.style = "Table Grid"
+                for row_idx, row_line in enumerate(data_rows):
+                    cells = [c.strip() for c in row_line.strip("|").split("|")]
+                    for col_idx, cell_text in enumerate(cells):
+                        if col_idx < len(tbl.rows[row_idx].cells):
+                            p = tbl.rows[row_idx].cells[col_idx].paragraphs[0]
+                            _add_run_with_bold(p, cell_text)
+                            if row_idx == 0:
+                                for run in p.runs:
+                                    run.bold = True
+            continue  # i already advanced
+
+        # ── Bullet point
+        elif re.match(r"^[-*] ", line):
+            para = doc.add_paragraph(style="List Bullet")
+            _add_run_with_bold(para, line[2:])
+
+        # ── Blank line → spacer
+        elif line == "":
+            doc.add_paragraph()
+
+        # ── Plain paragraph
+        else:
+            para = doc.add_paragraph()
+            _add_run_with_bold(para, line)
+
+        i += 1
+
+
+def build_word_doc(
+    ticker: str,
+    date_str: str,
+    signal_label: str,
+    report_sections: list,
+    selected_analysts: list,
+    debate_state: dict,
+    risk_state: dict,
+    investment_plan: str,
+    decision_text: str,
+) -> bytes:
+    """Build and return a Word document as bytes."""
+    from docx import Document
+    from docx.shared import Pt, RGBColor
+    from docx.enum.text import WD_ALIGN_PARAGRAPH
+
+    doc = Document()
+
+    # Title
+    title = doc.add_heading(f"TradingAgents Report: {ticker}", 0)
+    title.alignment = WD_ALIGN_PARAGRAPH.CENTER
+
+    meta = doc.add_paragraph(f"Analysis Date: {date_str}    |    Signal: {signal_label}")
+    meta.alignment = WD_ALIGN_PARAGRAPH.CENTER
+
+    doc.add_paragraph()
+
+    # Analyst reports
+    for key, title_str, content in report_sections:
+        if key in selected_analysts and content:
+            doc.add_heading(re.sub(r"[^\w\s]", "", title_str).strip(), level=1)
+            _md_to_doc(doc, content)
+            doc.add_page_break()
+
+    # Bull vs Bear debate
+    bull = debate_state.get("bull_history") or debate_state.get("history", "")
+    bear = debate_state.get("bear_history", "")
+    judge = debate_state.get("judge_decision", "")
+    if bull or bear or judge:
+        doc.add_heading("Bull vs Bear Debate", level=1)
+        if bull:
+            doc.add_heading("Bull Case", level=2)
+            _md_to_doc(doc, bull)
+        if bear:
+            doc.add_heading("Bear Case", level=2)
+            _md_to_doc(doc, bear)
+        if judge:
+            doc.add_heading("Research Manager Decision", level=2)
+            _md_to_doc(doc, judge)
+        doc.add_page_break()
+
+    # Risk debate
+    aggressive = risk_state.get("aggressive_history", "")
+    conservative = risk_state.get("conservative_history", "")
+    neutral = risk_state.get("neutral_history", "")
+    risk_judge = risk_state.get("judge_decision", "")
+    if aggressive or conservative or neutral or risk_judge:
+        doc.add_heading("Risk Debate", level=1)
+        for label, content in [("Aggressive", aggressive), ("Conservative", conservative), ("Neutral", neutral)]:
+            if content:
+                doc.add_heading(label, level=2)
+                _md_to_doc(doc, content)
+        if risk_judge:
+            doc.add_heading("Risk Judge Decision", level=2)
+            _md_to_doc(doc, risk_judge)
+        doc.add_page_break()
+
+    # Investment plan
+    if investment_plan:
+        doc.add_heading("Trader Investment Plan", level=1)
+        _md_to_doc(doc, investment_plan)
+        doc.add_page_break()
+
+    # Final decision
+    doc.add_heading("Final Decision", level=1)
+    _md_to_doc(doc, decision_text)
+
+    buf = io.BytesIO()
+    doc.save(buf)
+    return buf.getvalue()
+
 
 # ── Page config ──────────────────────────────────────────────────────────────
 st.set_page_config(page_title="TradingAgents", page_icon="🤖", layout="wide")
@@ -44,6 +212,11 @@ st.markdown("""
     .neutral { background: #1e293b; border: 1px solid #3b82f6; color: #3b82f6; }
     /* Checkbox labels */
     .stCheckbox label { color: #f1f5f9 !important; }
+    /* Button labels */
+    .stButton > button { color: #ffffff !important; }
+    .stButton > button p { color: #ffffff !important; }
+    .stDownloadButton > button { color: #ffffff !important; }
+    .stDownloadButton > button p { color: #ffffff !important; }
 </style>
 """, unsafe_allow_html=True)
 
@@ -126,10 +299,13 @@ config["max_debate_rounds"] = max_debate
 config["timeout"] = timeout_sec
 config["max_retries"] = max_retries
 config["data_vendors"] = {
-    "core_stock_apis": "yfinance",
-    "technical_indicators": "yfinance",
-    "fundamental_data": "yfinance",
-    "news_data": "yfinance",
+    # Polygon.io is primary for all categories; yfinance is the fallback.
+    "core_stock_apis": "polygon,yfinance",
+    "technical_indicators": "polygon,yfinance",
+    "news_data": "polygon,yfinance",
+    # get_fundamentals = Polygon company details + Finviz (Forward P/E, PEG)
+    # get_balance_sheet / get_cashflow / get_income_statement = Polygon vX financials
+    "fundamental_data": "polygon,yfinance",
 }
 
 # ── Run with retry logic ──────────────────────────────────────────────────────
@@ -257,3 +433,30 @@ with result_placeholder:
 
     st.markdown("### Final Decision")
     st.markdown(decision_text)
+
+    # ── Download report ───────────────────────────────────────────────────────
+    st.divider()
+    report_sections_data = [
+        ("market",       "📈 Market Analysis",       final_state.get("market_report")),
+        ("social",       "💬 Social Media Analysis", final_state.get("sentiment_report")),
+        ("news",         "📰 News Analysis",          final_state.get("news_report")),
+        ("fundamentals", "🏦 Fundamentals Analysis",  final_state.get("fundamentals_report")),
+    ]
+    doc_bytes = build_word_doc(
+        ticker=ticker,
+        date_str=date_str,
+        signal_label=signal_label,
+        report_sections=report_sections_data,
+        selected_analysts=selected_analysts,
+        debate_state=final_state.get("investment_debate_state", {}),
+        risk_state=final_state.get("risk_debate_state", {}),
+        investment_plan=final_state.get("trader_investment_plan") or final_state.get("investment_plan", ""),
+        decision_text=decision_text,
+    )
+    st.download_button(
+        label="⬇ Download Report (.docx)",
+        data=doc_bytes,
+        file_name=f"TradingAgents_{ticker}_{date_str}.docx",
+        mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        use_container_width=True,
+    )
