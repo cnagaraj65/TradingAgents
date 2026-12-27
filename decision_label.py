@@ -8,7 +8,7 @@ LABELS = RATINGS + (REVIEW,)
 
 _WORD = "|".join(RATINGS)
 # A line that starts with the label: "Rating", "1. Rating: ...", "Final Rating: ..."
-_LABEL = re.compile(r"(?:[-•+]\s+)?(?:\d+[.)]\s*)?(?:final\s+)?rating\s*(?:[:–—-]\s*(.*))?", re.I)
+_LABEL = re.compile(r"(?:[-•+]\s+)?(?:\d+[.)]\s*)?(?:final\s+)?rating\s*(?:(?::|(?<=\s)[–—-]\s)\s*(.*))?", re.I)
 # One rating word, then nothing, or a note set off by . ( | or a spaced dash
 _VALUE = re.compile(rf"({_WORD})\s*(?:$|[.(|]|[–—-]\s)\s*(.*)", re.I)
 _TOOL_MARKUP = re.compile(
@@ -28,7 +28,7 @@ def read_rating(final_trade_decision):
     """Return Buy, Overweight, Hold, Underweight, Sell or REVIEW.
 
     Only a labelled rating counts: on the label's own line, or on the next line
-    with text when the label stands alone. A missing or unreadable label, or
+    with text when the label stands alone. No label, any unreadable label, or
     labels that disagree, give REVIEW. Body text is never used.
     """
     if not isinstance(final_trade_decision, str):
@@ -43,8 +43,8 @@ def read_rating(final_trade_decision):
             continue
         value = label[1] or (lines[i + 1] if i + 1 < len(lines) else "")
         found.add(_parse_value(value))
-    found.discard(None)
-    return found.pop() if len(found) == 1 else REVIEW
+    # None marks a label that could not be read; it must not let another label win
+    return found.pop() if len(found) == 1 and None not in found else REVIEW
 
 
 def has_tool_markup(final_state):

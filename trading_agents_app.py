@@ -20,6 +20,8 @@ from tradingagents.graph.trading_graph import TradingAgentsGraph
 from tradingagents.default_config import DEFAULT_CONFIG
 from decision_label import has_tool_markup, read_rating
 
+INVENTED_TOOLS_WARNING = "An agent invented tool results in this run. Do not rely on it."
+
 # ── Word document builder ─────────────────────────────────────────────────────
 def _md_to_doc(doc, text: str):
     """
@@ -114,6 +116,7 @@ def build_word_doc(
     risk_state: dict,
     investment_plan: str,
     decision_text: str,
+    invented_tools: bool,
 ) -> bytes:
     """Build and return a Word document as bytes."""
     from docx import Document
@@ -125,6 +128,13 @@ def build_word_doc(
     # Title
     title = doc.add_heading(f"TradingAgents Report: {ticker}", 0)
     title.alignment = WD_ALIGN_PARAGRAPH.CENTER
+
+    if invented_tools:
+        warning = doc.add_paragraph()
+        warning.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        warning_run = warning.add_run(INVENTED_TOOLS_WARNING)
+        warning_run.bold = True
+        warning_run.font.color.rgb = RGBColor.from_string("B91C1C")
 
     meta = doc.add_paragraph(f"Analysis Date: {date_str}    |    Signal: ")
     signal_run = meta.add_run(signal_label)
@@ -379,10 +389,11 @@ final_state, signal_str = payload
 decision_text = str(final_state.get("final_trade_decision") or signal_str or "")
 
 signal_label = read_rating(final_state.get("final_trade_decision"))
+invented_tools = has_tool_markup(final_state)
 
 with result_placeholder:
-    if has_tool_markup(final_state):
-        st.error("An agent invented tool results in this run. Do not rely on it.")
+    if invented_tools:
+        st.error(INVENTED_TOOLS_WARNING)
 
     st.markdown(
         f'<div class="decision-box {signal_label.lower()}">Final Decision: {signal_label}</div>',
@@ -455,6 +466,7 @@ with result_placeholder:
         risk_state=final_state.get("risk_debate_state", {}),
         investment_plan=final_state.get("trader_investment_plan") or final_state.get("investment_plan", ""),
         decision_text=decision_text,
+        invented_tools=invented_tools,
     )
     st.download_button(
         label="⬇ Download Report (.docx)",

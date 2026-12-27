@@ -93,6 +93,20 @@ class ReadRatingTests(unittest.TestCase):
             ("## Rating: **Buy**\n\n**Final Rating: Sell**", REVIEW),
         ])
 
+    def test_any_unreadable_label_is_review(self):
+        self.check([
+            ("## Rating: Sell with high conviction\n\nBody text.\n\n**Rating: Buy**", REVIEW),
+            ("## Rating: Buy or Sell\n\nBody text.\n\n**Rating: Buy**", REVIEW),
+            ("## Rating: **Buy**\n\nBody text.\n\nRating: Sell with high conviction", REVIEW),
+            ("## Rating: **Buy**\n\nBody text.\n\n## Rating", REVIEW),
+        ])
+
+    def test_hyphenated_body_text_is_not_a_label(self):
+        self.check([
+            ("## Rating: **Sell**\n\nRating-sensitive holders may exit.", "Sell"),
+            ("Rating - Hold", "Hold"),
+        ])
+
 
 class ToolMarkupTests(unittest.TestCase):
     def test_each_marker_in_each_place(self):
@@ -116,6 +130,15 @@ class ToolMarkupTests(unittest.TestCase):
         }))
 
 
+class ModelCatalogTests(unittest.TestCase):
+    def test_retired_model_is_gone_from_the_catalog(self):
+        from tradingagents.llm_clients.model_catalog import MODEL_OPTIONS
+
+        for mode, options in MODEL_OPTIONS["anthropic"].items():
+            with self.subTest(mode=mode):
+                self.assertNotIn("claude-sonnet-4-5-20250929", [value for _, value in options])
+
+
 class RealLogTests(unittest.TestCase):
     def test_ratings_and_warnings(self):
         for ticker, day, rating, warns in EXPECTED:
@@ -128,7 +151,7 @@ class RealLogTests(unittest.TestCase):
 
 
 def run_app(ticker, day, state):
-    """Run the real app on a saved state. Returns (AppTest, Word report text)."""
+    """Run the real app on a saved state. Returns (AppTest, Word report paragraphs)."""
     import datetime
     from docx.document import Document
     from streamlit.testing.v1 import AppTest
@@ -152,7 +175,7 @@ def run_app(ticker, day, state):
     real_save = Document.save
 
     def save(doc, target):
-        saved.append("\n".join(p.text for p in doc.paragraphs))
+        saved.append(doc.paragraphs)
         real_save(doc, target)
 
     fakes = {package.__name__: package, module.__name__: module}
@@ -161,7 +184,7 @@ def run_app(ticker, day, state):
         at.text_input[0].set_value(ticker)
         at.date_input[0].set_value(datetime.date.fromisoformat(day))
         at.button[0].click().run()
-    return at, saved[-1] if saved else ""
+    return at, saved[-1] if saved else []
 
 
 def headline(at):
@@ -176,6 +199,14 @@ def headline(at):
     return None, None, warned
 
 
+def word_signal(paragraphs):
+    """(Signal label, red warning directly above the Signal line, times the warning appears)"""
+    i = next(n for n, p in enumerate(paragraphs) if "Signal: " in p.text)
+    above = paragraphs[i - 1]
+    red = above.text == WARNING and all(str(run.font.color.rgb) == "B91C1C" for run in above.runs)
+    return paragraphs[i].text.split("Signal: ")[1], red, sum(p.text == WARNING for p in paragraphs)
+
+
 class AppTests(unittest.TestCase):
     def test_badge_word_report_and_warning_on_real_logs(self):
         for ticker, day, rating, warns in EXPECTED:
@@ -187,7 +218,7 @@ class AppTests(unittest.TestCase):
                 self.assertFalse(at.exception)
                 label, _, warned = headline(at)
                 self.assertEqual(label, rating)
-                self.assertIn(f"Signal: {rating}\n", word)
+                self.assertEqual(word_signal(word), (rating, warns, int(warns)))
                 self.assertEqual(warned, warns)
 
     def test_all_six_labels_have_their_own_style(self):
@@ -198,7 +229,7 @@ class AppTests(unittest.TestCase):
             at, word = run_app("TEST", "2026-04-10", {"final_trade_decision": text})
             shown, css, _ = headline(at)
             self.assertEqual(shown, label)
-            self.assertIn(f"Signal: {label}\n", word)
+            self.assertEqual(word_signal(word)[0], label)
             # .decision-box.x is needed to beat the page-wide ".stApp div" text colour
             rule = re.search(r"\.decision-box\.%s\s*\{([^}]*)\}" % css, source)
             self.assertIsNotNone(rule, css)
