@@ -324,7 +324,7 @@ streamlit run trading_agents_app.py
 
 One run is active at a time. A failed run is not started again by itself: its finished agents stay in the checkpoint and **Resume** continues from there. The optional portfolio file is JSON, as read by `tradingagents/portfolio.py`.
 
-After the Portfolio Manager, plain Python compares the stated prices, indicators, levels and holdings with the run's own data (`tradingagents/agents/fact_check.py`, limits under `fact_check` in `stockai_config.py`). A FAIL shows the rating as REVIEW; the log keeps the original beside it. Without those limits, as in the package's own CLI, only invented tool calls are checked.
+After the Portfolio Manager, plain Python compares the stated prices, indicators, levels and holdings with the run's own data (`tradingagents/agents/fact_check.py`, limits under `fact_check` in `stockai_config.py`). The Trader and the Portfolio Manager each state the last close they used, which is compared too, and a supplied portfolio file is compared with what they say of cash, shares and average cost. A FAIL, or prices that cannot be read for the check, shows the rating as REVIEW; the log keeps the original beside it. Without those limits, as in the package's own CLI, only invented tool calls are checked, and the rating is marked "Facts not checked".
 
 ### Prices from Polygon (Massive)
 

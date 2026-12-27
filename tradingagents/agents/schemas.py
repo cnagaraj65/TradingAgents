@@ -18,10 +18,19 @@ so that:
 
 from __future__ import annotations
 
+import math
+import re
 from enum import StrEnum
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import (
+    BaseModel,
+    BeforeValidator,
+    Field,
+    WithJsonSchema,
+    field_validator,
+    model_validator,
+)
 
 # LLMs sometimes write a placeholder string ("None", "N/A", ...) into an optional
 # numeric field instead of omitting it. Coerce those to None so the structured
@@ -56,6 +65,47 @@ def _coerce_optional_float(value):
         return float(cleaned)
     except ValueError:
         return None
+
+
+# ---------------------------------------------------------------------------
+# The close a decision rests on
+# ---------------------------------------------------------------------------
+
+
+def _last_close(value):
+    number = _coerce_optional_float(value)
+    return None if isinstance(number, float) and not math.isfinite(number) else number
+
+
+# The model is told this number is required. An answer without a usable one keeps its
+# other fields and counts as missing, which the fact checker reports.
+LastClose = Annotated[
+    float | None,
+    BeforeValidator(_last_close),
+    WithJsonSchema({"type": "number"}),
+    Field(description=(
+        "Required: the last close you based this on, as one number in the instrument's quote "
+        "currency (e.g. 189.5). State the close you actually used, not a live price, an average "
+        "or a target."
+    )),
+]
+_LAST_CLOSE_LINE = re.compile(r"^\W*last close used\W*?:[\s*]*(.*)$", re.I | re.M)
+_ONE_PRICE = re.compile(r"(?:[A-Z]{3}\s?|[A-Z]{0,2}[$€£¥₹]\s?)?(\d[\d,]*+(?:\.\d++)?+)(?!\s?[-–—/]\s?\d|\s?%|\s?to\s\d)")
+
+
+def _allow_missing_last_close(data):
+    return {"last_close_used": None, **data} if isinstance(data, dict) else data
+
+
+def last_close_line(value: float | None) -> str:
+    return f"**Last Close Used**: {value if value is not None else 'not provided'}"
+
+
+def read_last_close(text: str) -> float | None:
+    """The last close a free-text answer states on its own line, or None when that is not one number."""
+    stated = {float(m[1].replace(",", "")) if (m := _ONE_PRICE.match(rest)) else None
+              for rest in _LAST_CLOSE_LINE.findall(text or "")}
+    return stated.pop() if len(stated) == 1 else None
 
 
 # ---------------------------------------------------------------------------
@@ -155,6 +205,7 @@ class TraderProposal(BaseModel):
     action: TraderAction = Field(
         description="The transaction direction. Exactly one of Buy / Hold / Sell.",
     )
+    last_close_used: LastClose
     reasoning: str = Field(
         description=(
             "The case for this action, anchored in the analysts' reports and "
@@ -182,6 +233,8 @@ class TraderProposal(BaseModel):
         description="Optional sizing guidance, e.g. '5% of portfolio'.",
     )
 
+    _last_close_may_be_missing = model_validator(mode="before")(_allow_missing_last_close)
+
     @field_validator("entry_price", "stop_loss", mode="before")
     @classmethod
     def _nullish_float_to_none(cls, v):
@@ -199,6 +252,8 @@ def render_trader_proposal(proposal: TraderProposal) -> str:
         f"**Action**: {proposal.action.value}",
         "",
         f"**Reasoning**: {proposal.reasoning}",
+        "",
+        last_close_line(proposal.last_close_used),
     ]
     # Named even when absent, so a reader can tell a level the trader chose not
     # to give from one the schema never asked for.
@@ -237,6 +292,7 @@ class PortfolioDecision(BaseModel):
             "support a call."
         ),
     )
+    last_close_used: LastClose
     executive_summary: str = Field(
         description=(
             "A concise action plan covering entry strategy, position sizing, "
@@ -259,6 +315,8 @@ class PortfolioDecision(BaseModel):
         description="Optional recommended holding period, e.g. '3-6 months'.",
     )
 
+    _last_close_may_be_missing = model_validator(mode="before")(_allow_missing_last_close)
+
     @field_validator("price_target", mode="before")
     @classmethod
     def _nullish_float_to_none(cls, v):
@@ -279,6 +337,8 @@ def render_pm_decision(decision: PortfolioDecision) -> str:
         f"**Executive Summary**: {decision.executive_summary}",
         "",
         f"**Investment Thesis**: {decision.investment_thesis}",
+        "",
+        last_close_line(decision.last_close_used),
     ]
     # Named even when absent: a missing line reads as a field nobody asked for,
     # so a reader cannot tell "no target" from "target not reported".

@@ -9,8 +9,10 @@ from __future__ import annotations
 import json
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
+from langchain_core.runnables import RunnableLambda
 
 from stockai_config import STOCKAI_CONFIG
 from tests.test_graph_end_to_end import STRUCTURED
@@ -22,7 +24,12 @@ from tests.test_input_checks import (  # noqa: F401 - graph and yahoo are fixtur
     yahoo,
 )
 from tradingagents.agents import schemas
+from tradingagents.agents.account_claims import account_claims
 from tradingagents.agents.fact_check import check_facts, failure_reason
+from tradingagents.agents.managers.portfolio_manager import create_portfolio_manager
+from tradingagents.agents.trader.trader import create_trader
+from tradingagents.dataflows import prices
+from tradingagents.portfolio import PortfolioContext
 
 pytestmark = pytest.mark.unit
 
@@ -310,6 +317,15 @@ def test_the_traders_reasoning_against_its_own_fields(reasoning, expected):
     assert [next(w for w in ("entry", "stop") if w in r["actual"].lower()) for r in rows] == expected
 
 
+@pytest.mark.parametrize("text", ["1" * 60_000, "you hold " * 5000, "your cash is about " * 4000,
+                                  "you hold " + "NVDA, " * 5000, "average cost " * 5000, "your 1," + "111," * 9000],
+                         ids=["digits", "hold", "cash", "list", "average", "commas"])
+def test_odd_text_about_an_account_does_not_hold_up_a_run(text):
+    began = time.monotonic()
+    list(account_claims(PortfolioContext.model_validate(BOOK), "NVDA", 1.0)(text))
+    assert time.monotonic() - began < 2
+
+
 @pytest.mark.parametrize("text", [
     "price " + "1" * 24 + " x", "price " + "1," * 12 + " x", "current price " + "is at " * 1000 + "x",
     "price" + " " * 5000 + "x", "price is " + "still just well far " * 500 + "x",
@@ -325,8 +341,10 @@ def test_without_prices_the_checks_not_made_are_said():
     rows = check("The current price is $80. You already hold 50 shares.", facts={"problem": "Yahoo Finance: down"})
     assert ("portfolio", "FAIL") in bad(rows)
     said, = found(rows, "prices")
-    assert said["status"] == "WARN" and "Yahoo Finance: down" in said["actual"]
+    assert said["status"] == "FAIL" and "Yahoo Finance: down" in said["actual"]
     assert not found(rows, "current price")
+    reason = failure_reason(rows)
+    assert reason.startswith("The facts could not be checked: Yahoo Finance: down.") and "50 shares" in reason
 
 
 def test_the_reason_names_every_failed_claim_and_no_warning():
@@ -344,11 +362,228 @@ def test_several_failures_are_numbered_in_the_reason():
     assert "; (2) Trader, portfolio: \"cash B\"" in reason
 
 
+# --- the last close an agent says it used --------------------------------------
+
+def used(trader, manager, facts=FACTS, **state):
+    return found(check("Fine.", facts=facts, last_close_used={"Trader": trader, "Portfolio Manager": manager}, **state),
+                 "last close used")
+
+
+@pytest.mark.parametrize("stated, status, says", [
+    (100.0, "OK", "100.00"), (101.9, "OK", "100.00"), (98.1, "OK", "100.00"),
+    (102.1, "FAIL", "100.00"), (97.9, "FAIL", "100.00"), (1.0, "FAIL", "100.00"),
+    (104.0, "WARN", "2026-12-23 close"), (104, "WARN", "one day old"),
+    (103.0, "FAIL", "100.00"),                  # near the close of the day before is not that close
+    (None, "WARN", "100.00"),
+])
+def test_the_last_close_an_agent_used(stated, status, says):
+    rows = used(stated, 100.0)
+    assert [(r["where"], r["status"]) for r in sorted(rows, key=lambda r: r["where"], reverse=True)] == [
+        ("Trader", status), ("Portfolio Manager", "OK")]
+    row = next(r for r in rows if r["where"] == "Trader")
+    assert says in row["actual"] and "2026-12-24 close" in row["source"]
+    assert ("not provided" if stated is None else f"{stated:.2f}") in row["claim"]
+
+
+def test_the_close_of_the_day_before_is_old_even_when_it_is_near():
+    facts = {**FACTS, "closes": {"2026-12-23": 99.0, "2026-12-24": 100.0}}
+    assert {r["status"] for r in used(99.0, 99.0, facts=facts)} == {"WARN"}
+
+
+def test_the_field_catches_the_price_the_prose_patterns_miss():
+    facts = {**FACTS, "closes": {"2026-12-23": 139.0, "2026-12-24": 141.83}}
+    text = "At $120.50 today, NVDA offers value"
+    assert bad(check(text, facts=facts, trader="**Action**: Hold", company_of_interest="NVDA")) == []
+    rows = check(text, facts=facts, trader="**Action**: Hold", company_of_interest="NVDA",
+                 last_close_used={"Trader": 141.83, "Portfolio Manager": 120.50})
+    row, = found(rows, "last close used", "FAIL")
+    assert row["where"] == "Portfolio Manager" and "120.50" in row["claim"] and "141.83" in row["actual"]
+    assert "120.50" in failure_reason(rows)
+
+
+def test_a_log_from_before_the_field_is_not_missing_it():
+    assert found(check("Fine."), "last close used") == []
+
+
+def test_the_prose_is_still_checked_beside_the_field():
+    rows = check("The current price is $80.", last_close_used={"Trader": 100.0, "Portfolio Manager": 100.0})
+    assert found(rows, "current price", "FAIL") and len(found(rows, "last close used", "OK")) == 2
+
+
+class Answers:
+    """A model that gives one typed answer, or only text."""
+
+    def __init__(self, typed=None, text=""):
+        self.typed, self.text, self.prompts = typed, text, []
+
+    def with_structured_output(self, schema):
+        if self.typed is None:
+            raise NotImplementedError
+        return SimpleNamespace(invoke=lambda prompt: self.prompts.append(str(prompt)) or self.typed)
+
+    def invoke(self, prompt):
+        self.prompts.append(str(prompt))
+        return SimpleNamespace(content=self.text)
+
+
+def agent_state(**changes):
+    return {"company_of_interest": "NVDA", "market_report": "", "investment_plan": "P", "trader_investment_plan": "T",
+            "risk_debate_state": dict.fromkeys((
+                "history", "aggressive_history", "conservative_history", "neutral_history", "latest_speaker",
+                "current_aggressive_response", "current_conservative_response", "current_neutral_response"), "")
+            | {"count": 3}, **changes}
+
+
+def trader_typed(**fields):
+    return schemas.TraderProposal(action="Buy", reasoning="r", **fields)
+
+
+def manager_typed(**fields):
+    return schemas.PortfolioDecision(rating="Buy", executive_summary="s", investment_thesis="t", **fields)
+
+
+AGENTS = [(create_trader, trader_typed, "Trader", "trader_investment_plan"),
+          (create_portfolio_manager, manager_typed, "Portfolio Manager", "final_trade_decision")]
+
+
+@pytest.mark.parametrize("create, typed, agent, text_key", AGENTS)
+def test_an_agent_states_the_last_close_it_used(create, typed, agent, text_key):
+    result = create(Answers(typed(last_close_used=120.5)))(agent_state())
+    assert result["last_close_used"][agent] == 120.5
+    assert "**Last Close Used**: 120.5" in result[text_key]
+    result = create(Answers(typed(last_close_used=None)))(agent_state())
+    assert result["last_close_used"][agent] is None and "**Last Close Used**: not provided" in result[text_key]
+
+
+def test_the_manager_keeps_what_the_trader_used():
+    node = create_portfolio_manager(Answers(manager_typed(last_close_used=99)))
+    assert node(agent_state(last_close_used={"Trader": 98.0}))["last_close_used"] == {
+        "Trader": 98.0, "Portfolio Manager": 99.0}
+
+
+@pytest.mark.parametrize("create, typed, agent, text_key", AGENTS)
+@pytest.mark.parametrize("line, value", [
+    ("**Last Close Used**: $1,120.50", 1120.5), ("- **Last Close Used:** 120.50 (December 24)", 120.5),
+    ("Last close used: USD 120.5", 120.5), ("**Last Close Used**: 120-125", None),
+    ("**Last Close Used**: 2026-12-24", None), ("**Last Close Used**: 12%", None),
+    ("**Last Close Used**: not stated", None), ("", None),
+    ("**Last Close Used**: 120\n**Last Close Used**: 130", None),       # which one is not clear
+])
+def test_a_free_text_answer_is_read_for_its_line(create, typed, agent, text_key, line, value):
+    result = create(Answers(text=f"**Rating**: Buy\n\n{line}\n"))(agent_state())
+    assert result["last_close_used"][agent] == value
+
+
+@pytest.mark.parametrize("schema", [schemas.TraderProposal, schemas.PortfolioDecision])
+def test_the_field_is_a_required_number_and_one_bad_value_loses_only_itself(schema):
+    described = schema.model_json_schema()
+    field = described["properties"]["last_close_used"]
+    assert "last_close_used" in described["required"] and field["type"] == "number"
+    assert "the last close you based this on" in field["description"]
+    given = {"action": "Buy", "reasoning": "r"} if schema is schemas.TraderProposal else {
+        "rating": "Buy", "executive_summary": "s", "investment_thesis": "t"}
+    assert schema(**given).last_close_used is None                       # left out: the rest is kept
+    for written, read in (("$1,120.50", 1120.5), ("N/A", None), (float("nan"), None), ("nan", None), ("120-125", None)):
+        assert schema(**given, last_close_used=written).last_close_used == read
+
+
+@pytest.mark.parametrize("create, typed, agent, text_key", AGENTS)
+def test_the_prompt_asks_for_the_line(create, typed, agent, text_key):
+    model = Answers(text="**Rating**: Buy")
+    create(model)(agent_state())
+    assert "**Last Close Used**" in model.prompts[0].split("## Output", 1)[1]
+
+
+# --- against the portfolio file ------------------------------------------------
+
+BOOK = {"cash": 10_000, "currency": "USD", "positions": [
+    {"ticker": "NVDA", "quantity": 50, "average_price": 182.5}, {"ticker": "AMD", "quantity": 20}]}
+
+
+def account(text, book=BOOK, **state):
+    portfolio = PortfolioContext.model_validate(book)
+    return found(check(text, company_of_interest="NVDA", portfolio=portfolio.model_dump(),
+                       portfolio_context=portfolio.render("NVDA"), instrument_context="Company: NVIDIA Corp.", **state),
+                 "portfolio")
+
+
+def test_cash_and_shares_that_are_not_in_the_file():
+    rows = account("Your cash balance is $99,000 and you hold 500 shares.",
+                   {"cash": 10_000, "currency": "USD", "positions": [{"ticker": "NVDA", "quantity": 50}]})
+    assert [r["status"] for r in rows] == ["FAIL", "FAIL"]
+    assert "10,000.00 USD" in rows[0]["actual"] and "50" in rows[1]["actual"] and "NVDA" in rows[1]["actual"]
+    assert {r["source"] for r in rows} == {"the portfolio file"}
+
+
+@pytest.mark.parametrize("text, statuses", [
+    # cash
+    ("Your cash balance is $10,000.", ["OK"]), ("You have $10,000 in cash.", ["OK"]),
+    ("Current cash balance: **$9,000**.", ["FAIL"]), ("With available cash of about $10k, size it small.", ["OK"]),
+    ("Cash available: 12,500 USD.", ["FAIL"]), ("Your $99,000 cash balance allows it.", ["FAIL"]),
+    ("Your cash is roughly $10,400.", ["WARN"]),                # said to be rough, and not far off
+    ("NVIDIA's cash balance of $8,589 is fine.", []), ("The company has available cash of $9,500.", []),
+    ("Available cash of $60.6 billion supports buybacks.", []),
+    ("Deploy $2,500 of available cash.", []), ("That leaves remaining cash of $7,500.", []),
+    ("Your cash allocation is 5%.", []),
+    # shares
+    ("You hold 50 shares.", ["OK"]), ("You currently own 50 NVDA shares.", ["OK"]),
+    ("You hold 20 shares of AMD.", ["OK"]), ("You hold 25 shares of AMD.", ["FAIL"]),
+    ("Trim 10 of your 50 shares.", ["OK"]), ("Trim 10 of your 60 shares.", ["FAIL"]),
+    ("Sell half of your existing 80-share NVDA position.", ["FAIL"]),
+    ("Current position in NVDA: 500 units.", ["FAIL"]),
+    ("You hold 20 shares.", ["WARN"]),                          # AMD's count, and the stock is not named
+    ("After the trim you hold 25 shares.", []), ("If you hold 500 shares, sell.", []),
+    ("Buy 10 shares, so you hold 60 shares.", []), ("You hold 25 shares after the trim.", []),
+    ("Buy 25 shares here.", []), ("The company has 24,300 million shares.", []),
+    ("You do not currently hold NVDA.", ["FAIL"]), ("You have no position in NVDA.", ["FAIL"]),
+    ("You have no position in TSLA.", []),
+    # holdings
+    ("You hold 500 shares of TSLA.", ["FAIL"]), ("The portfolio already holds TSLA at a gain.", ["FAIL"]),
+    ("You already hold NVDA and TSLA.", ["OK", "FAIL"]), ("Your TSLA position overlaps.", ["FAIL"]),
+    ("Your AMD position overlaps.", ["OK"]), ("The portfolio already has AI exposure through TSLA.", ["FAIL"]),
+    ("You have AI exposure already.", []), ("The portfolio has US exposure.", []),
+    ("Your GPU position overlaps.", []),
+    # average cost
+    ("Your average cost is $182.50.", ["OK"]), ("Your average cost basis of $120 leaves room.", ["FAIL"]),
+    ("You hold 50 shares at an average price of $150.", ["OK", "FAIL"]),
+    ("Your AMD average cost is $90.", ["FAIL"]),                # the file gives none
+    ("Add to your position at a new entry price of $195.", []),     # a level proposed, not one paid
+    ("Add 10 shares to your position for a new average cost of $187.", []),
+    ("Your entry price of $195 is near.", ["WARN"]), ("Your entry price of $182.50 is near.", ["OK"]),
+    ("We have 3 contracts signed with hyperscalers.", []), ("Your ESG holdings are few.", []),
+    ("You currently have no cash.", ["FAIL"]), ("With only $9,000 in free cash, go slowly.", ["WARN"]),
+    ("Trim the existing 80-share position.", ["FAIL"]),
+    ("The average price target is $250.", []), ("TSMC's average cost of $17,000 per wafer is up.", []),
+])
+def test_claims_about_the_supplied_account(text, statuses):
+    assert sorted(r["status"] for r in account(text)) == sorted(statuses)
+
+
+def test_a_flat_book_and_a_file_without_cash():
+    flat = {"positions": []}
+    assert [r["status"] for r in account("You hold 50 shares.", flat)] == ["FAIL"]
+    assert [r["status"] for r in account("Trim your existing position.", flat)] == ["WARN"]
+    assert [r["status"] for r in account("You have no position in NVDA.", flat)] == []
+    row, = account("Your cash balance is $5,000.", flat)
+    assert row["status"] == "FAIL" and "gives no cash" in row["actual"]
+
+
+def test_a_short_position_is_not_a_long_one():
+    short = {"positions": [{"ticker": "NVDA", "quantity": -50}]}
+    assert [r["status"] for r in account("You hold 50 shares.", short)] == ["FAIL"]
+    assert [r["status"] for r in account("You are short 50 shares.", short)] == ["OK"]
+
+
 # --- in the run ----------------------------------------------------------------
+
+OLDCO_CLOSE = float(long_history()["Close"].iloc[-1])
+
 
 def decided(monkeypatch, rating=schemas.PortfolioRating.OVERWEIGHT, **fields):
     monkeypatch.setitem(STRUCTURED, schemas.PortfolioDecision, schemas.PortfolioDecision(
-        rating=rating, **{"executive_summary": "s", "investment_thesis": "t", **fields}))
+        rating=rating, **{"executive_summary": "s", "investment_thesis": "t", "last_close_used": OLDCO_CLOSE, **fields}))
+    monkeypatch.setitem(STRUCTURED, schemas.TraderProposal, schemas.TraderProposal(
+        action="Buy", reasoning="r", last_close_used=OLDCO_CLOSE))
 
 
 def test_a_failed_check_turns_the_rating_into_review(graph, yahoo, tmp_path, monkeypatch):  # noqa: F811
@@ -415,4 +650,103 @@ def test_the_bar_of_an_open_session_is_not_the_last_close(yahoo):  # noqa: F811
 
 def test_the_thresholds_are_stockai_settings():
     assert LIMITS == {"price_pct": 2.0, "indicator_pct": 1.0, "entry_pct": 20.0, "stop_pct": 40.0,
-                      "same_level_pct": 1.0}
+                      "same_level_pct": 1.0, "portfolio_pct": 1.0}
+
+
+def test_a_wrong_last_close_turns_the_rating_into_review(graph, yahoo, tmp_path, monkeypatch):  # noqa: F811
+    yahoo.bars = long_history()
+    decided(monkeypatch, last_close_used=55)
+    state, rating = graph(Model(structured=True), fact_check=LIMITS).propagate("OLDCO", "2026-12-24")
+    assert rating == "REVIEW" and "Last Close Used: 55.00" in state["review_reason"]
+    assert state["last_close_used"] == {"Trader": OLDCO_CLOSE, "Portfolio Manager": 55.0}
+    entry = logged(tmp_path, "2026-12-24")
+    assert entry["last_close_used"] == state["last_close_used"] and entry["facts_checked"] is True
+
+
+def test_no_prompt_is_handed_the_last_close_by_python(graph, yahoo):  # noqa: F811
+    """The market report may state it; nothing else may, or the check proves nothing."""
+    yahoo.bars = long_history()
+    model = Model()
+    graph(model, fact_check=LIMITS).propagate("OLDCO", "2026-12-24")
+    prompts = {step: prompt for step, prompt in model.seen if step in ("Trader", "Portfolio Manager")}
+    assert set(prompts) == {"Trader", "Portfolio Manager"}
+    assert not any(f"{OLDCO_CLOSE:.1f}" in prompt for prompt in prompts.values())
+
+
+def test_the_portfolio_file_reaches_the_check(graph, yahoo, monkeypatch):  # noqa: F811
+    yahoo.bars = long_history()
+    decided(monkeypatch, investment_thesis="Your cash balance is $99,000 and you hold 500 shares.")
+    book = PortfolioContext.model_validate({"cash": 10_000, "currency": "USD",
+                                            "positions": [{"ticker": "OLDCO", "quantity": 50}]})
+    state, rating = graph(Model(structured=True), fact_check=LIMITS).propagate("OLDCO", "2026-12-24", portfolio=book)
+    assert rating == "REVIEW" and len(found(state["fact_check"], "portfolio", "FAIL")) == 2
+
+
+def fail_after(yahoo, monkeypatch, tmp_path, forget=False):  # noqa: F811
+    """Yahoo goes down, its saved download with it, once the Portfolio Manager is asked."""
+    ask = STRUCTURED[schemas.PortfolioDecision]
+
+    class Down(Model):
+        def with_structured_output(self, schema, **kwargs):
+            answer = super().with_structured_output(schema, **kwargs)
+            if schema is not schemas.PortfolioDecision:
+                return answer
+
+            def then_fail(prompt):
+                yahoo.error = TimeoutError("down")
+                for file in tmp_path.rglob("*-data.csv"):
+                    file.unlink()
+                if forget:
+                    prices._run.get().loaded.clear()
+                return ask
+            return RunnableLambda(then_fail)
+    return Down(structured=True)
+
+
+def test_an_outage_at_check_time_is_bridged_by_the_prices_already_loaded(graph, yahoo, monkeypatch, tmp_path):  # noqa: F811
+    yahoo.bars = long_history()
+    decided(monkeypatch)
+    state, rating = graph(fail_after(yahoo, monkeypatch, tmp_path), fact_check=LIMITS).propagate("OLDCO", "2026-12-24")
+    assert yahoo.error and rating == "Overweight" and state["facts_checked"] is True
+    assert len(found(state["fact_check"], "last close used", "OK")) == 2
+
+
+def test_without_prices_at_check_time_the_rating_does_not_stand(graph, yahoo, monkeypatch, tmp_path):  # noqa: F811
+    yahoo.bars = long_history()
+    decided(monkeypatch)
+    model = fail_after(yahoo, monkeypatch, tmp_path, forget=True)
+    state, rating = graph(model, fact_check=LIMITS).propagate("OLDCO", "2026-12-24")
+    assert rating == "REVIEW" and state["original_rating"] == "Overweight" and state["facts_checked"] is False
+    assert state["review_reason"].startswith("The facts could not be checked: ") and "Yahoo" in state["review_reason"]
+    assert logged(tmp_path, "2026-12-24")["final_rating"] == "REVIEW"
+
+
+def test_loaded_prices_belong_to_their_run_and_date(yahoo):  # noqa: F811
+    yahoo.bars = long_history()
+    with prices.price_run():
+        prices.load_ohlcv("OLDCO", "2026-12-24", fill_gaps=False)
+        kept = prices.loaded_ohlcv("OLDCO", "2026-12-24")
+        assert kept["Close"].iloc[-1] == OLDCO_CLOSE and kept.attrs["prices"]["vendor"] == "yfinance"
+        assert prices.loaded_ohlcv("OLDCO", "2026-12-23") is None and prices.loaded_ohlcv("NEWCO", "2026-12-24") is None
+    assert prices.loaded_ohlcv("OLDCO", "2026-12-24") is None
+
+
+def test_a_run_without_limits_says_its_facts_were_not_checked(graph, yahoo, tmp_path):  # noqa: F811
+    """The package's own command line runs without them."""
+    yahoo.bars = long_history()
+    g = graph(Model())
+    state, rating = g.propagate("OLDCO", "2026-12-24")
+    assert rating == "Overweight" and state["facts_checked"] is False
+    report = g.save_reports(state, "OLDCO", tmp_path / "report")
+    assert "- Rating: Overweight (Facts not checked)" in report.read_text(encoding="utf-8")
+    assert "Facts not checked" in report.with_suffix(".html").read_text(encoding="utf-8")
+
+
+def test_a_checked_run_does_not_say_so(graph, yahoo, tmp_path, monkeypatch):  # noqa: F811
+    yahoo.bars = long_history()
+    decided(monkeypatch)
+    g = graph(Model(structured=True), fact_check=LIMITS)
+    state, _ = g.propagate("OLDCO", "2026-12-24")
+    report = g.save_reports(state, "OLDCO", tmp_path / "report")
+    for file in (report, report.with_suffix(".html")):
+        assert "Overweight" in file.read_text(encoding="utf-8") and "Facts not checked" not in file.read_text(encoding="utf-8")

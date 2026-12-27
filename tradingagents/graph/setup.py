@@ -64,7 +64,8 @@ def _decide(node, limits: dict | None):
         result = node(state)
         facts = load_price_facts(state["company_of_interest"], state["trade_date"]) if limits else None
         rows = check_facts({**state, **result}, facts, limits)
-        result = {**result, "original_rating": result["final_rating"], "fact_check": rows}
+        result = {**result, "original_rating": result["final_rating"], "fact_check": rows,
+                  "facts_checked": "closes" in (facts or {})}
         reason = failure_reason(rows)
         if not reason:
             return result

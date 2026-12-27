@@ -135,7 +135,7 @@ def test_the_sections_stay_within_reach(tmp_path):
 def test_the_page_heading_is_the_ticker_and_its_rating(tmp_path):
     page = _html(tmp_path)
     heading = re.search(r"<h1>(.*?)</h1>", page).group(1)
-    assert re.sub(r"<[^>]+>", "", heading).split() == ["NVDA", "Overweight"]
+    assert re.sub(r"<[^>]+>", "", heading).split() == ["NVDA", "Overweight", "(Facts", "not", "checked)"]
 
 
 @pytest.mark.unit

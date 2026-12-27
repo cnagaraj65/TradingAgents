@@ -32,7 +32,7 @@ from tradingagents.graph.analyst_execution import (
     build_analyst_execution_plan,
 )
 from tradingagents.graph.trading_graph import TradingAgentsGraph
-from tradingagents.reporting import price_dates_text
+from tradingagents.reporting import price_dates_text, rating_text
 
 
 def _run_directory(config: dict, ticker: str, trade_date: str) -> Path:
@@ -382,13 +382,15 @@ def run_analysis(checkpoint: bool | None = None, portfolio=None, flags=None):
     if dates := price_dates_text(final_state):
         console.print(f"{dates}\n")
     if final_state.get("review_reason"):
-        console.print(f"[yellow]Rating: REVIEW. {escape(final_state['review_reason'])}[/yellow]\n")
+        console.print(f"[yellow]Rating: {rating_text(final_state)}. {escape(final_state['review_reason'])}[/yellow]\n")
     elif is_review(run_rating(final_state)):
         console.print(
             "[yellow]No rating could be read from the final decision, so this run "
             "is recorded for review rather than as a position. Re-run, or read the "
             "decision text below and judge it yourself.[/yellow]\n"
         )
+    else:
+        console.print(f"[bold]Rating: {rating_text(final_state)}[/bold]\n")
     console.print(f"[dim]{analyst_wall_time_tracker.format_summary()}[/dim]")
 
     _offer_reports(final_state, graph, selections["ticker"],

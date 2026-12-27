@@ -1,9 +1,10 @@
 """What the agents state as fact, compared with the run's own prices. No model is asked.
 
 It runs on the Portfolio Manager's step, before its rating reaches anyone. A FAIL turns
-the rating into REVIEW; a WARN is shown beside it. The levels in the Trader's fields are
-read from the fields. The rest is prose, and is matched narrowly: a sentence that is not
-clearly a claim is left alone, and one that is unclear is at most a WARN.
+the rating into REVIEW; a WARN is shown beside it. The last close an agent used and the
+levels in the Trader's fields are read from the fields. The rest is prose, and is matched
+narrowly: a sentence that is not clearly a claim is left alone, and one that is unclear is
+at most a WARN. Without prices to check against, the rating becomes REVIEW too.
 
 The patterns read English. A report in another language is not checked by them.
 """
@@ -14,10 +15,11 @@ import re
 from collections.abc import Iterator
 from datetime import date
 
+from tradingagents.agents.account_claims import FAIL, OK, WARN, account_claims
 from tradingagents.agents.rating import parse_rating
 from tradingagents.agents.tool_markup import invented_tool_calls
+from tradingagents.portfolio import PortfolioContext
 
-OK, WARN, FAIL = "OK", "WARN", "FAIL"
 _ORDER = {FAIL: 0, WARN: 1, OK: 2}
 
 _TRADER, _MANAGER = "Trader", "Portfolio Manager"
@@ -171,6 +173,32 @@ class _Checker:
 
     # 1. ----------------------------------------------------------------------
 
+    def last_close_used(self) -> None:
+        """The close each agent says it used. A log from before the agents were asked has none to miss."""
+        stated = self.state.get("last_close_used")
+        if stated is None:
+            return
+        percent, live = self.limits["price_pct"], self.facts.get("live")
+        for where in (_TRADER, _MANAGER):
+            value, actual = stated.get(where), _show(self.close)
+            if value is None:
+                self.add("last close used", WARN, where, "Last Close Used: not provided", actual, self.close_source)
+                continue
+            text = f"{value:g}"
+            if _same(text, value, self.close, 0):
+                status = OK
+            elif self.before and _same(text, value, self.before[1], 0):
+                status = WARN
+                actual += f"; the claim is the {self.before[0]} close: one day old"
+            elif _within(value, self.close, percent):
+                status = OK
+            elif live and _within(value, live["price"], percent):
+                status = WARN
+                actual += f"; the claim is the {live['date']} price of an open session, {_show(live['price'])}: not a close"
+            else:
+                status = FAIL
+            self.add("last close used", status, where, f"Last Close Used: {_show(value)}", actual, self.close_source)
+
     def current_price(self) -> None:
         ticker = re.escape(self.state.get("company_of_interest") or "") or r"(?!)"
         clear = [re.compile(p, re.I) for p in (
@@ -312,6 +340,9 @@ class _Checker:
     # 5. ----------------------------------------------------------------------
 
     def portfolio(self) -> None:
+        if self.state.get("portfolio") is not None:
+            self._supplied_portfolio()
+            return
         if self.state.get("portfolio_context"):
             return
         own = r"(?:your|my|our)"
@@ -343,6 +374,21 @@ class _Checker:
             if m:
                 self.add("portfolio", status, where, _quote(sentence, *m.span()),
                          "no portfolio was supplied: cash, holdings and gains are unknown", "the run's inputs")
+
+    def _supplied_portfolio(self) -> None:
+        book = PortfolioContext.model_validate(self.state["portfolio"])
+        ticker = self.state.get("company_of_interest") or ""
+        claims_in = account_claims(book, ticker, self.limits["portfolio_pct"])
+        for where, sentence in self.decisions():
+            for claim in claims_in(sentence):
+                self.add("portfolio", claim.status, where, _quote(sentence, *claim.span), claim.actual,
+                         "the portfolio file", key=claim.key)
+        if not book.positions_in(ticker):
+            existing = re.compile(r"\b(?:your|my|our)\s+(?:existing|current)\s+(?:position|holdings?|stake|shares)\b(?!\s+in\b)", re.I)
+            for where, sentence in self.decisions():
+                if (m := existing.search(sentence)) and not _IF.search(sentence[:m.start()]):
+                    self.add("portfolio", WARN, where, _quote(sentence, *m.span()), f"no {ticker} position in the file",
+                             "the portfolio file")
 
     # 6. ----------------------------------------------------------------------
 
@@ -533,22 +579,26 @@ def check_facts(state: dict, facts: dict | None, limits: dict | None) -> list[di
     if limits:
         checker.portfolio()
         if "closes" in checker.facts:
+            checker.last_close_used()
             checker.current_price()
             checker.indicators()
             checker.levels()
             checker.direction()
             checker.trader_levels()
         else:
-            checker.add("prices", WARN, "Fact check", "prices, indicators, levels and directions were not checked",
+            checker.add("prices", FAIL, "Fact check", "prices, indicators, levels and directions were not checked",
                         checker.facts.get("problem", "no prices"), "the run's price source")
     return sorted(checker.rows, key=lambda row: _ORDER[row["status"]])
 
 
 def failure_reason(rows: list[dict]) -> str:
     """Why the rating does not stand, or "" when no check failed."""
+    unread = [f"The facts could not be checked: {r['actual'].rstrip('.')}." for r in rows if r["check"] == "prices"]
     failed = [f"{r['where']}, {r['check']}: \"{r['claim']}\" (actual: {r['actual']}; source: {r['source']})"
-              for r in rows if r["status"] == FAIL]
+              for r in rows if r["status"] == FAIL and r["check"] != "prices"]
     if len(failed) > 1:
         numbered = "; ".join(f"({i}) {text}" for i, text in enumerate(failed, 1))
-        return f"The fact check failed on {len(failed)} claims. {numbered}"
-    return f"The fact check failed. {failed[0]}" if failed else ""
+        failed = [f"The fact check failed on {len(failed)} claims. {numbered}"]
+    elif failed:
+        failed = [f"The fact check failed. {failed[0]}"]
+    return " ".join(unread + failed)

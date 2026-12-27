@@ -163,6 +163,25 @@ def test_the_cli_run_says_whether_it_resumed(tmp_path, monkeypatch, resuming, sa
 
 
 @pytest.mark.unit
+def test_the_cli_says_beside_the_rating_that_facts_were_not_checked(tmp_path, monkeypatch):
+    printed = []
+    monkeypatch.setattr(cli_run.console, "print", lambda *a, **k: printed.append(" ".join(str(x) for x in a)))
+    _run_cli(monkeypatch, tmp_path, _FakeGraph())
+
+    line, = (line for line in printed if "Rating:" in line)
+    assert "Rating: Buy (Facts not checked)" in line
+
+
+@pytest.mark.unit
+def test_the_decision_on_screen_says_that_facts_were_not_checked():
+    from cli.display import console, display_complete_report
+
+    with console.capture() as shown:
+        display_complete_report({"final_trade_decision": "**Rating**: Buy", "final_rating": "Buy"})
+    assert "Facts not checked" in shown.get()
+
+
+@pytest.mark.unit
 def test_a_run_without_checkpointing_says_nothing_about_resuming(tmp_path, monkeypatch):
     buffer = _run_cli(monkeypatch, tmp_path, _FakeGraph())
 

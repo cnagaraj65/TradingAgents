@@ -13,7 +13,12 @@ from importlib.resources import files
 from markdown_it import MarkdownIt
 
 from tradingagents.agents.rating import run_rating
-from tradingagents.reporting import analyst_names, price_data_text, price_dates_text
+from tradingagents.reporting import (
+    FACTS_NOT_CHECKED,
+    analyst_names,
+    price_data_text,
+    price_dates_text,
+)
 
 # Ratings by direction, so the page can show which way the call leans.
 _TONE = {"Buy": "up", "Overweight": "up", "Hold": "level", "Underweight": "down", "Sell": "down"}
@@ -262,6 +267,8 @@ def render_report(ticker: str, final_state: dict, settings: dict | None, parts) 
     title = f'<span class="ticker">{escape(ticker)}</span>'
     if rating:
         title += f' <span class="rating {tone}">{escape(rating)}</span>'
+        if not final_state.get("facts_checked"):
+            title += f' <span class="rating review">({FACTS_NOT_CHECKED})</span>'
     details = "".join(
         f'<div class="{"note" if label in ("Memory log", "Review") else "detail"}">'
         f"<dt>{escape(label)}</dt><dd>{value}</dd></div>"

@@ -11,10 +11,17 @@ from pathlib import Path
 
 from tradingagents.agents.rating import run_rating
 
+FACTS_NOT_CHECKED = "Facts not checked"
+
 
 def analyst_names(keys) -> list[str]:
     """The analysts as users select them: the sentiment analyst's key is "social"."""
     return ["sentiment" if key == "social" else key for key in keys or []]
+
+
+def rating_text(final_state: dict) -> str:
+    """The rating for a reader, saying so when nothing compared the run's facts with its data."""
+    return run_rating(final_state) + ("" if final_state.get("facts_checked") else f" ({FACTS_NOT_CHECKED})")
 
 
 def price_data_text(final_state: dict) -> str | None:
@@ -44,7 +51,7 @@ def _header(ticker: str, final_state: dict, settings: dict | None) -> str:
     if final_state.get("trade_date"):
         lines.append(f"- Analysis date: {final_state['trade_date']}")
     if final_state.get("final_trade_decision"):
-        lines.append(f"- Rating: {run_rating(final_state)}")
+        lines.append(f"- Rating: {rating_text(final_state)}")
     if final_state.get("review_reason"):
         lines.append(f"- Review: {final_state['review_reason']}")
     if dates := price_dates_text(final_state):

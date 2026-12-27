@@ -174,11 +174,12 @@ class TradingAgentsGraph:
             # another has pending nodes this graph no longer has, and one saved
             # before the Memory Log step would resume without the lessons, one saved
             # before the Price Check step without a price date, and one saved after an
-            # unchecked decision would hand its rating out.
+            # unchecked decision would hand its rating out. "2": one saved before the
+            # agents stated the close they used holds none to check.
             "analysts=parallel",
             "memory=parallel",
             "prices=checked",
-            "facts=checked",
+            "facts=checked 2",
             f"settings={digest}",
         ])
 
@@ -334,6 +335,7 @@ class TradingAgentsGraph:
             asset_type=asset_type,
             instrument_context=self.resolve_instrument_context(company_name, asset_type, trade_date),
             portfolio_context=portfolio.render(company_name) if portfolio is not None else "",
+            portfolio=portfolio.model_dump() if portfolio is not None else None,
         )
 
     def _price_step(self, state):
@@ -531,6 +533,8 @@ class TradingAgentsGraph:
             "original_rating": final_state.get("original_rating", ""),
             "review_reason": final_state.get("review_reason", ""),
             "fact_check": final_state.get("fact_check", []),
+            "facts_checked": final_state.get("facts_checked", False),
+            "last_close_used": final_state.get("last_close_used"),
             "price_check": final_state.get("price_check", {}),
             "run_settings": self.run_settings(),
             # Who served the prices; the settings only name who was allowed to.

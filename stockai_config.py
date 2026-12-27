@@ -37,6 +37,7 @@ STOCKAI_CONFIG.update({
         "entry_pct": 20.0,          # an entry from the last close: WARN
         "stop_pct": 40.0,           # a stop from the last close: WARN
         "same_level_pct": 1.0,      # the Trader's reasoning from its own fields: WARN
+        "portfolio_pct": 1.0,       # stated cash, shares or average cost from the portfolio file: FAIL
     },
 })
 STOCKAI_CONFIG["data_vendors"].update({

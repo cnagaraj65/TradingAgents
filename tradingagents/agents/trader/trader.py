@@ -9,12 +9,8 @@ from tradingagents.agents.context import (
     get_language_instruction,
     get_portfolio_context_from_state,
 )
-from tradingagents.agents.schemas import TraderProposal, render_trader_proposal
-from tradingagents.agents.structured import (
-    NO_EXTERNAL_TOOLS,
-    bind_structured,
-    invoke_structured_or_freetext,
-)
+from tradingagents.agents.schemas import TraderProposal, read_last_close, render_trader_proposal
+from tradingagents.agents.structured import NO_EXTERNAL_TOOLS, bind_structured, invoke_structured
 
 
 def create_trader(llm):
@@ -77,22 +73,23 @@ def create_trader(llm):
                     "recommendation of Overweight is a Buy and Underweight is a Sell, "
                     "sized by how strong the case is; conflict alone is not a Hold.\n"
                     "- **Reasoning**: why, against the plan and the price structure\n"
+                    "- **Last Close Used**: the last close you based this on, as one number\n"
                     "- **Entry Price**, **Stop Loss**, **Position Sizing**: when you can state them"
                 ),
             },
         ]
 
-        trader_plan = invoke_structured_or_freetext(
-            structured_llm,
-            llm,
-            messages,
-            render_trader_proposal,
-            "Trader",
-        )
+        proposal = invoke_structured(structured_llm, messages, "Trader")
+        if proposal is not None:
+            trader_plan, last_close = render_trader_proposal(proposal), proposal.last_close_used
+        else:
+            trader_plan = llm.invoke(messages).content
+            last_close = read_last_close(trader_plan)
 
         return {
             "messages": [AIMessage(content=trader_plan)],
             "trader_investment_plan": trader_plan,
+            "last_close_used": {"Trader": last_close},
         }
 
     return trader_node

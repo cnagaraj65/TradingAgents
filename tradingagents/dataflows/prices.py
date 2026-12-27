@@ -48,6 +48,7 @@ class PriceRun:
         self.path = path
         self.choosing = threading.Lock()    # held while a symbol has no vendor yet
         self.records: dict[str, dict] = {}
+        self.loaded: dict[tuple[str, str], pd.DataFrame] = {}   # (symbol, date): the latest bars served, as reported
         if path is not None and path.exists():
             self.records = json.loads(path.read_text(encoding="utf-8"))
 
@@ -141,6 +142,20 @@ def load_ohlcv(symbol: str, as_of_date: str, fill_gaps: bool = True) -> pd.DataF
     run = _run.get()
     if run is None:
         return _load(_chain(), symbol, canonical, as_of_date, fill_gaps)
+    data = _load_in_run(run, symbol, canonical, as_of_date, fill_gaps)
+    if not fill_gaps:
+        run.loaded[canonical, as_of_date] = data.copy()
+    return data
+
+
+def loaded_ohlcv(symbol: str, as_of_date: str) -> pd.DataFrame | None:
+    """The bars up to ``as_of_date`` this run last loaded, gaps as reported; None when it has none in memory."""
+    run = _run.get()
+    data = run.loaded.get((safe_ticker_component(normalize_symbol(symbol)), as_of_date)) if run else None
+    return None if data is None else data.copy()
+
+
+def _load_in_run(run: PriceRun, symbol: str, canonical: str, as_of_date: str, fill_gaps: bool) -> pd.DataFrame:
     if run.vendor(canonical) is None:
         # Tool calls run in parallel: one chooses and the others wait for it.
         with run.choosing:
