@@ -150,6 +150,9 @@ def build_default_config() -> dict:
             "ECB Bank of England BOJ central bank policy",
             "oil commodities supply chain energy",
         ],
+        # Whether the Sentiment Analyst reads Reddit. Off makes no request, and the
+        # report says Reddit was unavailable.
+        "reddit_enabled": True,
         # Data vendor configuration
         # Category-level configuration (default for all tools in category).
         # The configured value is the exact vendor chain — requests are NOT silently

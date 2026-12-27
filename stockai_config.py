@@ -1,0 +1,34 @@
+"""StockAI's run settings: the package's DEFAULT_CONFIG with this project's choices.
+
+    from stockai_config import STOCKAI_CONFIG
+    graph = TradingAgentsGraph(config=STOCKAI_CONFIG)
+"""
+
+from copy import deepcopy
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+PROJECT_DIR = Path(__file__).resolve().parent
+ENV_FILE = PROJECT_DIR.parent / ".env"
+
+# Before the package import, which reads the environment into DEFAULT_CONFIG.
+# This file's keys win over older ones left in the shell or another .env.
+load_dotenv(ENV_FILE, override=True)
+
+from tradingagents.default_config import DEFAULT_CONFIG  # noqa: E402
+
+STOCKAI_CONFIG = deepcopy(DEFAULT_CONFIG)
+# Temperature stays unset: current Claude models reject it.
+STOCKAI_CONFIG.update({
+    "llm_provider": "anthropic",
+    "deep_think_llm": "claude-sonnet-5-6",
+    "quick_think_llm": "claude-haiku-5-5",
+    "results_dir": str(PROJECT_DIR / "results"),
+    "memory_log_path": str(PROJECT_DIR / "memory" / "trading_memory.md"),
+    "data_cache_dir": str(PROJECT_DIR / "data_cache"),
+    "checkpoint_enabled": True,
+    # Reddit shut down the RSS feeds this version reads (404 since November 2026).
+    "reddit_enabled": False,
+})
+STOCKAI_CONFIG["data_vendors"]["fundamental_data"] = "sec_edgar,yfinance"

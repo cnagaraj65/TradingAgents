@@ -29,6 +29,7 @@ from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
+from tradingagents.dataflows.config import get_config
 from tradingagents.dataflows.date_window import coverage_gap, in_window
 from tradingagents.dataflows.symbols import crypto_base
 
@@ -271,7 +272,12 @@ def fetch_reddit_posts(
     ``screen``, when given, takes each post's title and body and returns a keep
     flag per post and a note line that heads the block. It runs before the
     per-subreddit cut, so the posts it keeps fill the slots.
+
+    With ``reddit_enabled`` off in the config, nothing is requested and the
+    block says Reddit is unavailable.
     """
+    if not get_config()["reddit_enabled"]:
+        return "<Reddit unavailable: turned off in this run's settings; this is not an absence of discussion>"
     subreddits = list(subreddits or subreddits_for(ticker))
     # Crypto reaches us as a Yahoo pair (BTC-USD); search Reddit for the base
     # ("BTC") so the query actually matches discussion instead of near-nothing.

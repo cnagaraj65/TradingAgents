@@ -31,6 +31,7 @@ from tradingagents.agents.structured import (
     invoke_structured_or_freetext,
 )
 from tradingagents.agents.tools import get_news
+from tradingagents.dataflows.config import get_config
 from tradingagents.dataflows.vendors.reddit import (
     CRYPTO_SUBREDDITS,
     DEFAULT_SUBREDDITS,
@@ -118,6 +119,12 @@ def create_sentiment_analyst(llm):
             render_sentiment_report,
             "Sentiment Analyst",
         )
+        # Stated here as well as in the prompt, so it does not depend on the model.
+        if not get_config()["reddit_enabled"]:
+            report_text += (
+                "\n\n**Data note**: Reddit was unavailable (turned off in this run's settings). "
+                "This is not an absence of discussion."
+            )
 
         return {
             "messages": [AIMessage(content=report_text)],

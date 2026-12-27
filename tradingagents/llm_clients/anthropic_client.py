@@ -39,6 +39,20 @@ def _supports_effort(model: str) -> bool:
     return (major, minor) >= _EFFORT_MIN_VERSION[family]
 
 
+# These versions and later refuse a forced tool call (400), so a schema offered as
+# a tool may be answered in prose; they get the schema as the output format instead.
+_NO_FORCED_TOOL_VERSION = {"opus": (5, 5), "sonnet": (5, 5), "fable": (5, 1)}
+
+
+def _supports_forced_tool(model: str) -> bool:
+    """Whether Anthropic accepts a ``tool_choice`` naming a tool for this model."""
+    match = _EFFORT_MODEL.match(model.lower())
+    if not match:
+        return True
+    version = (int(match.group(2)), int(match.group(3) or 0))
+    return version < _NO_FORCED_TOOL_VERSION[match.group(1)]
+
+
 class NormalizedChatAnthropic(ChatAnthropic):
     """ChatAnthropic with normalized content output.
 
@@ -49,6 +63,10 @@ class NormalizedChatAnthropic(ChatAnthropic):
 
     def invoke(self, input, config=None, **kwargs):
         return normalize_content(super().invoke(input, config, **kwargs))
+
+    def with_structured_output(self, schema, *, method=None, **kwargs):
+        method = method or ("function_calling" if _supports_forced_tool(self.model) else "json_schema")
+        return super().with_structured_output(schema, method=method, **kwargs)
 
 
 class AnthropicClient(BaseLLMClient):
