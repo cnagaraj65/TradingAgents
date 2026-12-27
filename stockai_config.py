@@ -39,6 +39,20 @@ STOCKAI_CONFIG.update({
         "same_level_pct": 1.0,      # the Trader's reasoning from its own fields: WARN
         "portfolio_pct": 1.0,       # stated cash, shares or average cost from the portfolio file: FAIL
     },
+    # The rules a Buy or Overweight must pass (tradingagents/agents/verdict.py). A failed one
+    # makes it "No trade". The entry's distance from the last close is entry_pct above.
+    # No agent is told any of these.
+    "verdict": {
+        "fast_average_days": 50,    # rule 1: the last close is above both averages
+        "slow_average_days": 200,
+        "month_days": 21,           # rule 1: trading days in the month the slow average may not fall over
+        "max_stop_pct": 8.0,        # rule 2: how far the stop may be below the entry
+        "min_reward_risk": 2.5,     # rule 3: (target - entry) / (entry - stop)
+        "risk_per_trade_pct": 0.75,     # rule 4: of the account value, lost if the stop is hit
+        "max_position_pct": 12.5,   # rule 5: of the account value, with the shares held
+        "earnings_days": 7,         # rule 6: no report this many calendar days ahead
+        "year_days": 252,           # trading days behind the 52-week high, which is only shown
+    },
 })
 STOCKAI_CONFIG["data_vendors"].update({
     "core_stock_apis": "polygon,yfinance",

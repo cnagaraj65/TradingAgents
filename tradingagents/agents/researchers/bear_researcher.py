@@ -4,9 +4,12 @@ from tradingagents.agents.context import (
     opponent_argument_or_opening,
     report_or_absent,
 )
+from tradingagents.agents.debate import debater
 
 
-def create_bear_researcher(llm):
+def create_bear_researcher(llm, can_veto: bool = False):
+    speak = debater(llm, "Bear Researcher", can_veto)
+
     def bear_node(state) -> dict:
         investment_debate_state = state["investment_debate_state"]
         history = investment_debate_state.get("history", "")
@@ -50,9 +53,9 @@ Last bull argument: {current_response}
 Use this information to deliver a compelling bear argument, refute the bull's claims, and engage in a dynamic debate that demonstrates the risks and weaknesses of investing in the {target_label}.
 """ + get_language_instruction()
 
-        response = llm.invoke(prompt)
+        text, vetoes = speak(state, prompt)
 
-        argument = f"Bear Analyst: {response.content}"
+        argument = f"Bear Analyst: {text}"
 
         new_investment_debate_state = {
             "history": history + "\n" + argument,
@@ -62,6 +65,6 @@ Use this information to deliver a compelling bear argument, refute the bull's cl
             "count": investment_debate_state["count"] + 1,
         }
 
-        return {"investment_debate_state": new_investment_debate_state}
+        return {"investment_debate_state": new_investment_debate_state, **vetoes}
 
     return bear_node

@@ -326,6 +326,8 @@ One run is active at a time. A failed run is not started again by itself: its fi
 
 After the Portfolio Manager, plain Python compares the stated prices, indicators, levels and holdings with the run's own data (`tradingagents/agents/fact_check.py`, limits under `fact_check` in `stockai_config.py`). The Trader and the Portfolio Manager each state the last close they used, which is compared too, and a supplied portfolio file is compared with what they say of cash, shares and average cost. A FAIL, or prices that cannot be read for the check, shows the rating as REVIEW; the log keeps the original beside it. Without those limits, as in the package's own CLI, only invented tool calls are checked, and the rating is marked "Facts not checked".
 
+Python then makes the final verdict (`tradingagents/agents/verdict.py`, limits under `verdict` in `stockai_config.py`). It starts from the agents' rating and can only take a buy away: a Buy or Overweight that fails the trend, stop, reward-to-risk or earnings rule, or that a debate agent vetoed with a quote found in an analyst report, becomes "No trade". Hold, Underweight and Sell are never changed. A buy that stands gets a size from the portfolio file. The page and the state log show every rule with its inputs, limit and source beside the agents' rating; the memory log keeps only the agents' own rating and text, and no agent is told a rule or a limit.
+
 ### Prices from Polygon (Massive)
 
 US stock and ETF prices, indicators and company news can come from Polygon.io, now called Massive. Install the client with `pip install ".[polygon]"`, set `POLYGON_API_KEY`, and name the vendor:

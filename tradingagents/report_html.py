@@ -18,10 +18,11 @@ from tradingagents.reporting import (
     analyst_names,
     price_data_text,
     price_dates_text,
+    verdict_rows,
 )
 
 # Ratings by direction, so the page can show which way the call leans.
-_TONE = {"Buy": "up", "Overweight": "up", "Hold": "level", "Underweight": "down", "Sell": "down"}
+_TONE = {"Buy": "up", "Overweight": "up", "Hold": "level", "No trade": "level", "Underweight": "down", "Sell": "down"}
 
 # The Tauric Research logo as published (tauric.ai/brand/tauric-logo.svg), drawn
 # in the page so it loads nothing.
@@ -231,6 +232,7 @@ def _run_details(final_state: dict, settings: dict | None) -> list[tuple[str, st
     details = []
     if final_state.get("review_reason"):
         details.append(("Review", escape(final_state["review_reason"])))
+    details += [(label, escape(text)) for label, text in verdict_rows(final_state)]
     if dates := price_dates_text(final_state):
         details.append(("Dates", escape(dates)))
     details.append(("Generated", escape(datetime.now().strftime("%Y-%m-%d %H:%M"))))
@@ -270,7 +272,7 @@ def render_report(ticker: str, final_state: dict, settings: dict | None, parts) 
         if not final_state.get("facts_checked"):
             title += f' <span class="rating review">({FACTS_NOT_CHECKED})</span>'
     details = "".join(
-        f'<div class="{"note" if label in ("Memory log", "Review") else "detail"}">'
+        f'<div class="{"note" if label in ("Memory log", "Review", "Why", "Warning") else "detail"}">'
         f"<dt>{escape(label)}</dt><dd>{value}</dd></div>"
         for label, value in _run_details(final_state, settings)
     )

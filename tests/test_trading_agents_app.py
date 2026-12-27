@@ -472,6 +472,28 @@ def test_the_fact_check_is_on_screen_and_in_word(app):
     assert len(table.rows) == 4
 
 
+def test_no_trade_is_the_headline_and_the_agents_rating_an_opinion(app):
+    verdict = {
+        "verdict": "No trade", "agents_rating": "Overweight", "start": "Overweight", "reason": "Rule 2 Stop failed: too far.",
+        "rules": [{"rule": "2 Stop", "result": "FAIL", "inputs": "entry $370.00; stop $340.00", "limit": "8%",
+                   "source": "the Trader's fields", "reason": "too far"}],
+        "vetoes": [], "warnings": ["Earnings date unknown: check it yourself before buying."], "info": [], "size": None,
+        "sizing": "a third\nnow", "levels": [{"label": "Buy at", "value": 370.0, "agent": "Trader", "text": "Buy at 370.00"}]}
+    at, _ = app((final_state(verdict=verdict, final_rating="No trade", original_rating="Overweight"), "No trade"))
+    run_analysis(at)
+
+    assert box(at) == ['<div class="decision-box no-trade">Final Decision: No trade</div>']
+    assert ".decision-box.no-trade" in text_of(at)
+    assert "Agents' rating: **Overweight (opinion)**" in text_of(at)
+    section = next(e for e in at.expander if "Verdict" in e.label)
+    shown = "\n".join(section.table[0].value["Detail"])
+    assert r"entry \$370.00; stop \$340.00" in shown and "Buy at 370.00, from the Trader" in shown
+
+    said = word_text(word(at))
+    for part in ("No trade", "Overweight (opinion)", "Rule 2 Stop", "FAIL: too far.", "Earnings date unknown", "a third now"):
+        assert part in said, part
+
+
 @pytest.mark.parametrize("state, says", [
     ({"fact_check": []}, "No claim that can be checked was found."),
     ({}, "No fact check is recorded for this run."),

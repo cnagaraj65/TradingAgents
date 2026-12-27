@@ -56,6 +56,7 @@ st.markdown("""
     .decision-box.hold        { background: #2d2000; border: 1px solid #fbbf24; color: #fbbf24; }
     .decision-box.underweight { background: #3b1a06; border: 1px dashed #fb923c; color: #fb923c; }
     .decision-box.sell        { background: #2d0a0a; border: 1px solid #ef4444; color: #ef4444; }
+    .decision-box.no-trade    { background: #1e293b; border: 2px solid #fbbf24; color: #fbbf24; }
     .decision-box.review      { background: #1e293b; border: 1px solid #cbd5e1; color: #cbd5e1; }
     /* Checkbox labels */
     .stCheckbox label { color: #f1f5f9 !important; }
@@ -198,13 +199,19 @@ def show_result(run: runner.Run) -> None:
     if report.has_tool_markup(run.final_state):
         st.error(report.INVENTED_TOOLS_WARNING)
 
+    style = run.rating.lower().replace(" ", "-")
     st.markdown(
-        f'<div class="decision-box {run.rating.lower()}">Final Decision: {run.rating}</div>',
+        f'<div class="decision-box {style}">Final Decision: {run.rating}</div>',
         unsafe_allow_html=True,
     )
 
     if reason := run.final_state.get("review_reason"):
         st.warning(literal(reason))
+    if verdict := report.verdict_rows(run.final_state):
+        (_, opinion), *details = verdict
+        st.markdown(f"Agents' rating: **{literal(opinion)}**")
+        with st.expander("⚖️ Verdict: rules, vetoes, size and levels", expanded=True):
+            st.table(pd.DataFrame([[literal(cell) for cell in row] for row in details], columns=("Item", "Detail")))
     if dates := report.price_dates_text(run.final_state):
         (st.warning if run.final_state["price_check"]["close_pending"] else st.info)(dates)
 

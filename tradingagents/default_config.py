@@ -156,6 +156,9 @@ def build_default_config() -> dict:
         # The fact checker's limits, in percent (see agents/fact_check.py). None checks
         # only for invented tool calls; stockai_config.py sets them.
         "fact_check": None,
+        # The limits of the rules that decide whether a Buy or Overweight stands (see
+        # agents/verdict.py). None leaves the agents' rating as it is; stockai_config.py sets them.
+        "verdict": None,
         # Data vendor configuration
         # Category-level configuration (default for all tools in category).
         # The configured value is the exact vendor chain — requests are NOT silently

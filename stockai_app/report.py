@@ -10,7 +10,7 @@ from docx.shared import Inches, Pt, RGBColor
 
 from tradingagents.agents.fact_check import FAIL, OK, WARN
 from tradingagents.agents.tool_markup import agents_that_invented_tools
-from tradingagents.reporting import analyst_names, price_data_text, price_dates_text
+from tradingagents.reporting import analyst_names, price_data_text, price_dates_text, verdict_rows
 
 from .runner import Run
 
@@ -209,6 +209,10 @@ def build_word_doc(run: Run) -> bytes:
     notes = (run.final_state.get("review_reason"), (run.final_state.get("price_check") or {}).get("note"))
     for note in filter(None, notes):
         doc.add_paragraph(_NOT_XML.sub("", note)).alignment = WD_ALIGN_PARAGRAPH.CENTER
+
+    if verdict := verdict_rows(run.final_state):
+        doc.add_heading("Verdict", level=1)
+        _add_table(doc, [[label, _NOT_XML.sub("", text)] for label, text in verdict])
 
     doc.add_heading("Fact Check", level=1)
     doc.add_paragraph(fact_summary(run))

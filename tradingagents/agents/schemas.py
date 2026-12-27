@@ -18,6 +18,7 @@ so that:
 
 from __future__ import annotations
 
+import json
 import math
 import re
 from enum import StrEnum
@@ -95,6 +96,11 @@ _ONE_PRICE = re.compile(r"(?:[A-Z]{3}\s?|[A-Z]{0,2}[$€£¥₹]\s?)?(\d[\d,]*+(
 
 def _allow_missing_last_close(data):
     return {"last_close_used": None, **data} if isinstance(data, dict) else data
+
+
+def usable_level(value: float | None) -> float | None:
+    """A price level as a positive number, or None."""
+    return value if value is not None and math.isfinite(value) and value > 0 else None
 
 
 def last_close_line(value: float | None) -> str:
@@ -193,6 +199,15 @@ def render_research_plan(plan: ResearchPlan) -> str:
 # ---------------------------------------------------------------------------
 
 
+# What the Trader's two price levels mean, by its action: (entry_price, stop_loss). A sale's
+# levels are not those of a purchase, and must not be read as one.
+LEVEL_LABELS = {
+    "Buy": ("Buy at", "Stop for the new shares"),
+    "Hold": ("Add only at", "Cut the shares held below"),
+    "Sell": ("Sell or trim at", "Cut any shares kept below"),
+}
+
+
 class TraderProposal(BaseModel):
     """Structured transaction proposal produced by the Trader.
 
@@ -215,17 +230,20 @@ class TraderProposal(BaseModel):
     entry_price: float | None = Field(
         default=None,
         description=(
-            "Optional entry price target as an absolute number in the instrument's "
-            "quote currency (e.g. 189.5), never a percentage or a range. Omit it "
-            "if you cannot state a specific level."
+            "The price of your action. For a Buy, the price to buy at; for a Hold, the "
+            "only price to add at; for a Sell, the price to sell or trim at. An absolute "
+            "number in the instrument's quote currency (e.g. 189.5), never a percentage "
+            "or a range. Omit it if you cannot state a specific level."
         ),
     )
     stop_loss: float | None = Field(
         default=None,
         description=(
-            "Optional stop-loss as an absolute price in the instrument's quote "
-            "currency (e.g. 172.0), never a percentage. Convert a percentage "
-            "distance to the price level it implies, or omit it."
+            "The price at which the position is cut. For a Buy, the stop for the new "
+            "shares; for a Hold, the price below which the shares held are cut; for a "
+            "Sell, the price below which any shares kept are cut. An absolute price in "
+            "the instrument's quote currency (e.g. 172.0), never a percentage. Convert a "
+            "percentage distance to the price level it implies, or omit it."
         ),
     )
     position_sizing: str | None = Field(
@@ -257,8 +275,9 @@ def render_trader_proposal(proposal: TraderProposal) -> str:
     ]
     # Named even when absent, so a reader can tell a level the trader chose not
     # to give from one the schema never asked for.
-    for label, value in (("Entry Price", proposal.entry_price),
-                         ("Stop Loss", proposal.stop_loss),
+    entry, stop = LEVEL_LABELS[proposal.action.value]
+    for label, value in ((entry, proposal.entry_price),
+                         (stop, proposal.stop_loss),
                          ("Position Sizing", proposal.position_sizing)):
         parts.extend(["", f"**{label}**: {value if value is not None and value != '' else 'not provided'}"])
     parts.extend([
@@ -307,8 +326,12 @@ class PortfolioDecision(BaseModel):
         ),
     )
     price_target: float | None = Field(
-        default=None,
-        description="Optional target price in the instrument's quote currency.",
+        description=(
+            "Required for a Buy or Overweight: the price you expect within the time "
+            "horizon, as one absolute number in the instrument's quote currency (e.g. "
+            "210.0), never a percentage or a range. Null only for a Hold, Underweight or "
+            "Sell without one."
+        ),
     )
     time_horizon: str | None = Field(
         default=None,
@@ -316,6 +339,12 @@ class PortfolioDecision(BaseModel):
     )
 
     _last_close_may_be_missing = model_validator(mode="before")(_allow_missing_last_close)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _target_may_be_missing(cls, data):
+        """An answer without a target keeps its other fields; the target counts as not given."""
+        return {"price_target": None, **data} if isinstance(data, dict) else data
 
     @field_validator("price_target", mode="before")
     @classmethod
@@ -346,6 +375,63 @@ def render_pm_decision(decision: PortfolioDecision) -> str:
     parts.extend(["", f"**Price Target**: {target}"])
     parts.extend(["", f"**Time Horizon**: {decision.time_horizon or 'not provided'}"])
     return "\n".join(parts)
+
+
+# ---------------------------------------------------------------------------
+# The debate agents' vetoes
+# ---------------------------------------------------------------------------
+
+
+class VetoReason(StrEnum):
+    """The reasons a debate agent can give for a veto."""
+
+    DEAL = "a pending deal pins the price"
+    DATA = "the input data is wrong"
+    FUNDAMENTALS = "fundamentals are deteriorating"
+
+
+def _text(value) -> str:
+    return "" if value is None else str(value)
+
+
+class Veto(BaseModel):
+    """One veto, with its evidence."""
+
+    # Any text is read, so that one odd reason does not lose the rest of the answer.
+    reason: Annotated[str, BeforeValidator(_text), WithJsonSchema({"type": "string", "enum": [r.value for r in VetoReason]})] = Field(
+        description="Exactly one of the listed reasons.",
+    )
+    claim: Annotated[str, BeforeValidator(_text)] = Field(
+        default="", description="In one sentence, what is wrong.",
+    )
+    quote: Annotated[str, BeforeValidator(_text)] = Field(
+        default="",
+        description=(
+            "The evidence: one whole sentence, or one whole table row, copied word for word "
+            "from one of the analyst reports in this prompt. Not from the debate, and not shortened."
+        ),
+    )
+
+
+class DebateTurn(BaseModel):
+    """One turn of a debate agent: its argument, and a veto when it has one."""
+
+    argument: str = Field(min_length=1, description="Your full argument, as the instructions above ask for it.")
+    vetoes: list[Veto] = Field(
+        default_factory=list,
+        description=(
+            "Normally an empty list. Add an entry only when one of the listed reasons is true and an "
+            "analyst report says so. An ordinary objection belongs in the argument."
+        ),
+    )
+
+    @field_validator("vetoes", mode="before")
+    @classmethod
+    def _as_list(cls, v):
+        """No veto is written in many ways, and one veto may come without its list or as JSON text."""
+        if isinstance(v, str):
+            v = None if v.strip().lower() in _NULLISH_FLOAT else json.loads(v)
+        return [] if v is None else [v] if isinstance(v, dict) else v
 
 
 # ---------------------------------------------------------------------------

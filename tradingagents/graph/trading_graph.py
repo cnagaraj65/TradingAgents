@@ -16,6 +16,7 @@ from tradingagents.agents.context import (
 from tradingagents.agents.rating import RATING_REVIEW, run_rating
 from tradingagents.dataflows.config import run_config, run_config_context, set_config
 from tradingagents.dataflows.date_window import get_current_date, is_historical
+from tradingagents.dataflows.earnings import next_earnings
 from tradingagents.dataflows.price_check import check_prices, listing_sentence
 from tradingagents.dataflows.prices import PriceRun, enter_price_run, price_run
 from tradingagents.dataflows.symbols import safe_ticker_component
@@ -111,6 +112,7 @@ class TradingAgentsGraph:
             self.conditional_logic,
             max_tool_rounds,
             self.config.get("fact_check"),
+            self.config.get("verdict"),
         )
 
         self.propagator = Propagator(
@@ -201,7 +203,8 @@ class TradingAgentsGraph:
         ratings (Buy / Overweight / Hold / Underweight / Sell) or ``"REVIEW"``
         when the decision had no parseable rating (#1170); guard with
         ``tradingagents.agents.rating.is_review`` before mapping it to the
-        PortfolioRating enum.
+        PortfolioRating enum. With ``verdict`` set in the config it can also be
+        ``"No trade"``, a buy that Python's rules refused.
         """
         trade_date = _validate_trade_date(trade_date)
 
@@ -356,6 +359,10 @@ class TradingAgentsGraph:
                 "investment_plan": "", "trader_investment_plan": "",
             }
         update = {"price_check": check}
+        if self.config.get("verdict"):
+            quote_type = (resolve_instrument_identity(symbol).get("quote_type")
+                          if state.get("asset_type", "stock") == "stock" else state["asset_type"])
+            update["earnings"] = next_earnings(symbol, state["trade_date"], quote_type)
         if check["new_listing"]:
             update["instrument_context"] = (
                 f"{listing_sentence(check)}\n{get_instrument_context_from_state(state)}")
@@ -426,9 +433,11 @@ class TradingAgentsGraph:
             logger.warning("No final decision for %s on %s; nothing added to the memory log",
                            company_name, trade_date)
             return
+        # The log is read back to the Portfolio Manager as lessons, so it holds the agents' own
+        # rating and text. What Python's rules made of them is in the state log only.
         self.memory_log.store_decision(
             ticker=company_name, trade_date=trade_date, final_trade_decision=decision,
-            rating=run_rating(final_state),
+            rating=(final_state.get("verdict") or {}).get("start") or run_rating(final_state),
         )
 
     def _run_graph(self, company_name, trade_date, asset_type: str = "stock",
@@ -529,12 +538,16 @@ class TradingAgentsGraph:
             "investment_plan": final_state["investment_plan"],
             "final_trade_decision": final_state["final_trade_decision"],
             "final_rating": run_rating(final_state),
-            # What the Portfolio Manager said, beside what stands after the fact check.
+            # What the Portfolio Manager said, beside what stands after the fact check and the rules.
             "original_rating": final_state.get("original_rating", ""),
             "review_reason": final_state.get("review_reason", ""),
             "fact_check": final_state.get("fact_check", []),
             "facts_checked": final_state.get("facts_checked", False),
             "last_close_used": final_state.get("last_close_used"),
+            "levels": final_state.get("levels"),
+            "earnings": final_state.get("earnings"),
+            "vetoes": final_state.get("vetoes"),
+            "verdict": final_state.get("verdict"),
             "price_check": final_state.get("price_check", {}),
             "run_settings": self.run_settings(),
             # Who served the prices; the settings only name who was allowed to.

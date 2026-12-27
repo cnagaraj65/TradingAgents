@@ -17,12 +17,16 @@ from datetime import date
 
 from tradingagents.agents.account_claims import FAIL, OK, WARN, account_claims
 from tradingagents.agents.rating import parse_rating
+from tradingagents.agents.schemas import LEVEL_LABELS
 from tradingagents.agents.tool_markup import invented_tool_calls
 from tradingagents.portfolio import PortfolioContext
 
 _ORDER = {FAIL: 0, WARN: 1, OK: 2}
 
 _TRADER, _MANAGER = "Trader", "Portfolio Manager"
+# The names of the Trader's two fields: older logs have the first, newer ones say what the level means.
+_FIELDS = {"entry": ("Entry Price", *(entry for entry, _ in LEVEL_LABELS.values())),
+           "stop": ("Stop Loss", *(stop for _, stop in LEVEL_LABELS.values()))}
 _REPORTS = (("Market Analyst", "market_report"), ("Sentiment Analyst", "sentiment_report"),
             ("News Analyst", "news_report"), ("Fundamentals Analyst", "fundamentals_report"))
 
@@ -282,13 +286,16 @@ class _Checker:
 
     # 3, 4. -------------------------------------------------------------------
 
-    def _field(self, name: str) -> float | None:
-        """A level from the Trader's own field, as ``render_trader_proposal`` writes it."""
-        found = re.findall(rf"^\*\*{name}\*\*: (-?\d[\d.]*(?:e[-+]?\d+)?)\s*$", self.trader, re.M | re.I)
-        return float(found[-1]) if found else None
+    def _field(self, kind: str) -> tuple[str, float | None]:
+        """The name and the level of the Trader's own field, as ``render_trader_proposal`` writes it."""
+        names = "|".join(_FIELDS[kind])
+        found = re.findall(rf"^\*\*({names})\*\*: (-?\d[\d.]*(?:e[-+]?\d+)?\s*$)?", self.trader, re.M | re.I)
+        levels = [(name, float(number)) for name, number in found if number]
+        return levels[-1] if levels else (found[-1][0] if found else _FIELDS[kind][0], None)
 
     def _has_fields(self) -> bool:
-        return all(re.search(rf"^\*\*{name}\*\*: ", self.trader, re.M) for name in ("Entry Price", "Stop Loss", "Reasoning"))
+        return all(re.search(rf"^\*\*(?:{names})\*\*: ", self.trader, re.M)
+                   for names in ("|".join(_FIELDS["entry"]), "|".join(_FIELDS["stop"]), "Reasoning"))
 
     def _levels_in_prose(self, text: str) -> dict[str, list[tuple[float, str]]]:
         """Entries and stops an agent states in prose; of a range, the end nearer the last close."""
@@ -310,14 +317,15 @@ class _Checker:
     def levels(self) -> None:
         action = re.search(r"^\*\*Action\*\*: (\w+)", self.trader, re.M)
         proposals = re.findall(r"FINAL TRANSACTION PROPOSAL:\W*(BUY|HOLD|SELL)", self.trader, re.I)
-        trader_buys = (action[1] if action else proposals[-1] if proposals else "").lower() == "buy"
+        said = (action[1] if action else proposals[-1] if proposals else "").lower()
         buys = self.rating in ("Buy", "Overweight")
+        # A Trader who sells or holds gave no purchase, whatever the final rating is.
+        trader_buys = said == "buy" if said else buys
 
-        for where, text, buying in ((_TRADER, self.trader, trader_buys or buys), (_MANAGER, self.decision, buys)):
+        for where, text, buying in ((_TRADER, self.trader, trader_buys), (_MANAGER, self.decision, buys)):
             if where == _TRADER and self._has_fields():
-                entry, stop = self._field("Entry Price"), self._field("Stop Loss")
                 levels = {kind: [(value, f"{name}: {_show(value)}")] if value is not None else []
-                          for kind, name, value in (("entry", "Entry Price", entry), ("stop", "Stop Loss", stop))}
+                          for kind in _FIELDS for name, value in [self._field(kind)]}
                 wrong = FAIL
             else:
                 levels, wrong = self._levels_in_prose(text), WARN
@@ -327,7 +335,7 @@ class _Checker:
                     distance = (level / self.close - 1) * 100
                     far = abs(distance) > limit
                     self.add("level distance", WARN if far else OK, where, claim,
-                             f"{_show(self.close)}; the {kind} is {abs(distance):.1f}% {'above' if distance > 0 else 'below'} it"
+                             f"{_show(self.close)}; {f'the {kind}' if buying else 'this level'} is {abs(distance):.1f}% {'above' if distance > 0 else 'below'} it"
                              + (f", the limit is {limit:g}%" if far else ""), self.close_source, key=(kind, level))
             # In prose, several levels do not say which stop belongs to which entry.
             if buying and len(levels["entry"]) == len(levels["stop"]) == 1:
@@ -545,12 +553,12 @@ class _Checker:
     def trader_levels(self) -> None:
         if not self._has_fields():
             return
-        reasoning = _plain(self.trader.partition("**Reasoning**:")[2].rpartition("**Entry Price**:")[0])
+        reasoning = _plain(self.trader.partition("**Reasoning**:")[2].rpartition(f"**{self._field('entry')[0]}**:")[0])
         # "the stop at the 2x ATR level (~124.6)": the words between may count, but not name another level.
         filler = (r"(?:(?!\b(?:above|over|target|support|resistance|entry|stop|low|high|SMA|EMA|average)\b)"
                   r"(?:[^\d.;$€£¥₹]|\d+(?:\.\d+)?(?:x|%|-day)))")
-        for kind, name in (("entry", "Entry Price"), ("stop", "Stop Loss")):
-            field = self._field(name)
+        for kind in _FIELDS:
+            name, field = self._field(kind)
             if field is None:
                 continue
             word = r"(?<![\w-])entry" if kind == "entry" else r"\bstop(?:[\s-]?loss)?"

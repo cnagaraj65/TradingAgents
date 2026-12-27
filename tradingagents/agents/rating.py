@@ -29,6 +29,10 @@ RATINGS_5_TIER: tuple[str, ...] = (
 # (e.g. ``PortfolioRating(signal)``) should guard with ``is_review`` first.
 RATING_REVIEW = "REVIEW"
 
+# What Python's rules make of a Buy or Overweight that fails one (see agents/verdict.py).
+# No agent gives it and none reads it.
+RATING_NO_TRADE = "No trade"
+
 _RATING_SET = {r.lower() for r in RATINGS_5_TIER}
 
 # Matches "Rating: X" / "rating - X" / "Rating — **X**" — tolerates markdown

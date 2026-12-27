@@ -226,7 +226,14 @@ def test_an_indicator_that_is_not_quoted_for_today(text):
 ])
 def test_a_level_far_from_the_last_close(entry, stop, expected):
     rows = [r for r in found(check(trader=proposal(entry=entry, stop=stop)), "level distance") if r["status"] == "WARN"]
-    assert [next(w for w in ("entry", "stop") if w in r["claim"].lower()) for r in rows] == expected
+    assert [next(w for w in ("entry", "stop") if f"the {w} is" in r["actual"]) for r in rows] == expected
+    assert {r["claim"].partition(":")[0] for r in rows} <= {"Buy at", "Stop for the new shares"}
+
+
+def test_a_log_from_before_the_labels_is_read_the_same():
+    old = proposal(stop=59).replace("Buy at", "Entry Price").replace("Stop for the new shares", "Stop Loss")
+    rows = found(check(trader=old), "level distance")
+    assert [(r["claim"], r["status"]) for r in rows] == [("Stop Loss: 59.00", "WARN"), ("Entry Price: 100.00", "OK")]
 
 
 @pytest.mark.parametrize("text, level", [
@@ -238,7 +245,7 @@ def test_a_stop_in_prose_is_read_whole(text, level):
 
 
 @pytest.mark.parametrize("action, rating, stop, status", [
-    ("Buy", "Buy", 105, "FAIL"), ("Buy", "Overweight", 105, "FAIL"), ("Hold", "Overweight", 105, "FAIL"),
+    ("Buy", "Buy", 105, "FAIL"), ("Buy", "Overweight", 105, "FAIL"), ("Hold", "Overweight", 105, None),
     ("Buy", "Buy", 95, "OK"), ("Sell", "Sell", 105, None), ("Hold", "Hold", 105, None),
 ])
 def test_a_buy_with_its_stop_above_the_entry(action, rating, stop, status):
@@ -314,7 +321,8 @@ def test_what_claims_no_direction(text):
 ])
 def test_the_traders_reasoning_against_its_own_fields(reasoning, expected):
     rows = found(check(trader=proposal(reasoning=reasoning)), "trader levels", "WARN")
-    assert [next(w for w in ("entry", "stop") if w in r["actual"].lower()) for r in rows] == expected
+    fields = {"entry": "its Buy at field", "stop": "its Stop for the new shares field"}
+    assert [next(w for w, field in fields.items() if field in r["actual"]) for r in rows] == expected
 
 
 @pytest.mark.parametrize("text", ["1" * 60_000, "you hold " * 5000, "your cash is about " * 4000,

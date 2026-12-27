@@ -24,6 +24,40 @@ def rating_text(final_state: dict) -> str:
     return run_rating(final_state) + ("" if final_state.get("facts_checked") else f" ({FACTS_NOT_CHECKED})")
 
 
+def verdict_rows(final_state: dict) -> list[tuple[str, str]]:
+    """Python's verdict for a reader, as (label, text): the agents' rating, every rule, veto,
+    warning, the size and the levels. Empty for a run without the verdict rules."""
+    verdict = final_state.get("verdict")
+    if not verdict:
+        return []
+    rows = [("Agents' rating", f"{verdict['agents_rating']} (opinion)")]
+    if verdict["reason"]:
+        rows.append(("Why", verdict["reason"]))
+    for rule in verdict["rules"]:
+        rows.append((f"Rule {rule['rule']}", f"{rule['result']}: {rule['reason'].rstrip('.')}. Inputs: {rule['inputs']}. "
+                                             f"Limit: {rule['limit']}. Source: {rule['source']}."))
+    for veto in verdict["vetoes"]:
+        said = f", {veto['reason']}: {veto['claim']} \"{veto['quote']}\"" if veto["reason"] else ""
+        no_effect = "; it does not apply to this rating" if veto["result"] == "accepted" and not verdict["rules"] else ""
+        rows.append((f"Veto {veto['result']}", f"{veto['agent']}{said} ({veto['why']}{no_effect})"))
+    rows += [("Warning", warning) for warning in verdict["warnings"]]
+    if size := verdict["size"]:
+        parts = [f"no size. {size['reason']}" if size["shares"] is None else f"{size['shares']:,} shares. {size['reason']}"]
+        if size["account_value"] is not None:
+            parts.append(f"Account value {size['account_value']:,.2f}.")
+        parts += [f"{part['limit'].capitalize()}: {part['shares']:,} ({part['inputs']})." for part in size["limits"]]
+        rows.append(("Size", " ".join(parts)))
+    levels = {level["label"]: level for level in verdict["levels"]}
+    rows += [("Level", level["text"] + (f", from the {level['agent']}" if level["agent"] and level["value"] is not None else ""))
+             for label, level in levels.items() if label != "Price target"]
+    if verdict["sizing"]:
+        rows.append(("Trader's sizing", verdict["sizing"]))
+    if target := levels.get("Price target"):
+        rows.append(("Level", target["text"] + (f", from the {target['agent']}" if target["value"] is not None else "")))
+    rows += [("For information", line) for line in verdict["info"]]
+    return [(label, " ".join(text.split())) for label, text in rows]     # one line each, whatever an agent wrote
+
+
 def price_data_text(final_state: dict) -> str | None:
     """The price source that served the run, or None for a state that does not record it."""
     served = final_state.get("price_data")
@@ -54,6 +88,7 @@ def _header(ticker: str, final_state: dict, settings: dict | None) -> str:
         lines.append(f"- Rating: {rating_text(final_state)}")
     if final_state.get("review_reason"):
         lines.append(f"- Review: {final_state['review_reason']}")
+    lines += [f"- {label}: {text}" for label, text in verdict_rows(final_state)]
     if dates := price_dates_text(final_state):
         lines.append(f"- {dates}")
     lines.append(f"- Generated: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")

@@ -25,7 +25,8 @@ from tradingagents.agents.fact_check import check_facts, failure_reason
 from tradingagents.agents.rating import RATING_REVIEW
 from tradingagents.agents.state import AgentState
 from tradingagents.agents.tool_markup import retry_invented_tools
-from tradingagents.dataflows.price_facts import load_price_facts
+from tradingagents.agents.verdict import decide, position_size, verdict_limits
+from tradingagents.dataflows.price_facts import holding_close, load_price_facts
 
 from .analyst_execution import build_analyst_execution_plan
 from .conditional_logic import ConditionalLogic
@@ -54,11 +55,26 @@ def _tools_or_done(state) -> str:
     return "tools" if state["messages"][-1].tool_calls else END
 
 
-def _decide(node, limits: dict | None):
-    """The Portfolio Manager's step, whose rating stands only if the run's facts do.
+def _with_verdict(state: dict, result: dict, facts: dict, rules: dict) -> dict:
+    """``result`` with Python's verdict as its rating. The Portfolio Manager's text is left as it wrote it."""
+    ticker, run_date = state["company_of_interest"], state["trade_date"]
+    decided = {**state, **result}
+    verdict = decide(decided, facts, rules)
+    if verdict["verdict"] in ("Buy", "Overweight"):
+        day, close = list(facts["closes"].items())[-1]
+        verdict["size"] = position_size(
+            decided, close, lambda symbol: holding_close(symbol, run_date, not_before=day), rules)
+    if verdict["verdict"] != verdict["start"]:
+        logger.warning("%s: rating %s set to %s. %s", ticker, verdict["start"], verdict["verdict"], verdict["reason"])
+    return {**result, "final_rating": verdict["verdict"], "verdict": verdict}
 
-    The check belongs to the step, so no reader of the run, a stream included, sees
-    the rating before it.
+
+def _decide(node, limits: dict | None, rules: dict | None = None):
+    """The Portfolio Manager's step, whose rating stands only if the run's facts do and
+    Python's rules let it.
+
+    Both belong to the step, so no reader of the run, a stream included, sees
+    the rating before them.
     """
     def step(state) -> dict:
         result = node(state)
@@ -66,15 +82,14 @@ def _decide(node, limits: dict | None):
         rows = check_facts({**state, **result}, facts, limits)
         result = {**result, "original_rating": result["final_rating"], "fact_check": rows,
                   "facts_checked": "closes" in (facts or {})}
-        reason = failure_reason(rows)
-        if not reason:
-            return result
-        logger.warning("%s: rating %s set to REVIEW. %s",
-                       state["company_of_interest"], result["original_rating"], reason)
-        return {**result, "final_rating": RATING_REVIEW, "review_reason": reason,
-                "final_trade_decision": f"**Rating**: {RATING_REVIEW}\n\n{reason}\n\n---\n\n"
-                                        "The Portfolio Manager's text, which is not a rating to act on:\n\n"
-                                        f"{result['final_trade_decision']}"}
+        if reason := failure_reason(rows):
+            logger.warning("%s: rating %s set to REVIEW. %s",
+                           state["company_of_interest"], result["original_rating"], reason)
+            result = {**result, "final_rating": RATING_REVIEW, "review_reason": reason,
+                      "final_trade_decision": f"**Rating**: {RATING_REVIEW}\n\n{reason}\n\n---\n\n"
+                                              "The Portfolio Manager's text, which is not a rating to act on:\n\n"
+                                              f"{result['final_trade_decision']}"}
+        return _with_verdict(state, result, facts, rules) if rules else result
     return step
 
 
@@ -128,13 +143,16 @@ class GraphSetup:
         conditional_logic: ConditionalLogic,
         max_tool_rounds: int,
         fact_check: dict | None = None,
+        verdict: dict | None = None,
     ):
-        """Initialize with required components. ``fact_check`` holds the fact checker's limits."""
+        """Initialize with required components. ``fact_check`` holds the fact checker's limits
+        and ``verdict`` those of the verdict rules."""
         self.quick_thinking_llm = quick_thinking_llm
         self.deep_thinking_llm = deep_thinking_llm
         self.conditional_logic = conditional_logic
         self.max_tool_rounds = max_tool_rounds
         self.fact_check = fact_check
+        self.rules = verdict_limits(verdict, fact_check)
 
     def setup_graph(
         self, selected_analysts=("market", "social", "news", "fundamentals"), memory_node=None,
@@ -162,14 +180,15 @@ class GraphSetup:
             "fundamentals": lambda: create_fundamentals_analyst(self.quick_thinking_llm),
         }
 
-        bull_researcher_node = create_bull_researcher(self.quick_thinking_llm)
-        bear_researcher_node = create_bear_researcher(self.quick_thinking_llm)
+        can_veto = self.rules is not None       # nobody would read a veto otherwise
+        bull_researcher_node = create_bull_researcher(self.quick_thinking_llm, can_veto)
+        bear_researcher_node = create_bear_researcher(self.quick_thinking_llm, can_veto)
         research_manager_node = create_research_manager(self.deep_thinking_llm)
         trader_node = create_trader(self.quick_thinking_llm)
 
-        aggressive_analyst = create_aggressive_debator(self.quick_thinking_llm)
-        neutral_analyst = create_neutral_debator(self.quick_thinking_llm)
-        conservative_analyst = create_conservative_debator(self.quick_thinking_llm)
+        aggressive_analyst = create_aggressive_debator(self.quick_thinking_llm, can_veto)
+        neutral_analyst = create_neutral_debator(self.quick_thinking_llm, can_veto)
+        conservative_analyst = create_conservative_debator(self.quick_thinking_llm, can_veto)
         portfolio_manager_node = create_portfolio_manager(self.deep_thinking_llm)
 
         workflow = StateGraph(AgentState)
@@ -186,7 +205,7 @@ class GraphSetup:
         workflow.add_node("Neutral Analyst", retry_invented_tools("Neutral Analyst", neutral_analyst))
         workflow.add_node("Conservative Analyst", retry_invented_tools("Conservative Analyst", conservative_analyst))
         workflow.add_node("Portfolio Manager",
-                          _decide(retry_invented_tools("Portfolio Manager", portfolio_manager_node), self.fact_check))
+                          _decide(retry_invented_tools("Portfolio Manager", portfolio_manager_node), self.fact_check, self.rules))
 
         # The analysts work at the same time; the research debate starts once
         # every one of them has filed its report. The memory log settles past

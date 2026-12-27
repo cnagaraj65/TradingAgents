@@ -16,7 +16,12 @@ from tradingagents.agents.context import (
     get_portfolio_context_from_state,
 )
 from tradingagents.agents.rating import parse_rating
-from tradingagents.agents.schemas import PortfolioDecision, read_last_close, render_pm_decision
+from tradingagents.agents.schemas import (
+    PortfolioDecision,
+    read_last_close,
+    render_pm_decision,
+    usable_level,
+)
 from tradingagents.agents.structured import NO_EXTERNAL_TOOLS, bind_structured, invoke_structured
 
 
@@ -73,6 +78,7 @@ Write these sections, in this order, starting with the rating on its own line:
 - **Executive Summary**: the call and how to act on it
 - **Investment Thesis**: the evidence that decided it, and what would change it
 - **Last Close Used**: the last close you based this on, as one number
+- **Price Target**: for a Buy or Overweight, the price you expect within the time horizon, as one number
 
 {NO_EXTERNAL_TOOLS}{get_language_instruction()}"""
 
@@ -82,9 +88,11 @@ Write these sections, in this order, starting with the rating on its own line:
         if decision is not None:
             final_trade_decision = render_pm_decision(decision)
             final_rating, last_close = decision.rating.value, decision.last_close_used
+            target = usable_level(decision.price_target)
         else:
             final_trade_decision = llm.invoke(prompt).content
             final_rating, last_close = parse_rating(final_trade_decision), read_last_close(final_trade_decision)
+            target = None       # a level is never read out of prose
 
         new_risk_debate_state = {
             "history": risk_debate_state["history"],
@@ -103,6 +111,7 @@ Write these sections, in this order, starting with the rating on its own line:
             "final_trade_decision": final_trade_decision,
             "final_rating": final_rating,
             "last_close_used": {**(state.get("last_close_used") or {}), "Portfolio Manager": last_close},
+            "levels": {**(state.get("levels") or {}), "target": {"value": target, "agent": "Portfolio Manager"}},
         }
 
     return portfolio_manager_node
