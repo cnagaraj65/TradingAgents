@@ -33,7 +33,8 @@ LISTED = pd.bdate_range("2026-11-19", "2026-12-24").drop(pd.Timestamp("2026-11-2
 CLOSED = [pd.Timestamp(d) for d in (
     "2025-12-25", "2026-01-01", "2026-01-19", "2026-02-16", "2026-04-03", "2026-05-25", "2026-06-19",
     "2026-07-03", "2026-09-07", "2026-11-26", "2026-12-25")]
-NEW_LISTING = "Trading history starts 2026-11-19 (25 bars). Long averages are not available."
+NEW_LISTING = ("Trading history starts 2026-11-19 (25 bars). "
+               "The 50-day and 200-day averages are not available.")
 MARKUP = '<tool_call>{"name": "get_stock_data"}</tool_call> <tool_response>999.99</tool_response>'
 TOOLLESS = ("Sentiment Analyst", "Bull Researcher", "Bear Researcher", "Research Manager", "Trader",
             "Aggressive Analyst", "Conservative Analyst", "Neutral Analyst", "Portfolio Manager")
@@ -195,13 +196,29 @@ def test_every_agent_reads_first_that_the_history_is_short(graph):
         assert f"{NEW_LISTING}\nThe instrument to analyze is `NEWCO`" in prompt, step
 
 
-@pytest.mark.parametrize("sessions_before, told", [(251, True), (252, False)])
-def test_a_listing_is_new_for_252_trading_days(graph, yahoo, sessions_before, told):
-    days = long_history().index[-(sessions_before + 1):]
-    yahoo.bars = frame(days, [100.0] * len(days))
+@pytest.mark.parametrize("bars, missing", [
+    (49, " The 50-day and 200-day averages are not available."),
+    (50, " The 200-day average is not available."),
+    (199, " The 200-day average is not available."),
+    (200, ""),
+    (251, ""),
+    (252, None),        # a year of bars: not a new listing
+])
+def test_the_listing_sentence_agrees_with_the_indicator_tool(graph, yahoo, bars, missing):
+    days = long_history().index[-bars:]
+    yahoo.bars = frame(days, [100 + i % 7 for i in range(bars)])
     model = Model()
     graph(model).propagate("NEWCO", "2026-12-24")
-    assert ("Trading history starts" in model.seen[-1][1]) is told
+
+    for step, prompt in model.seen:
+        if missing is None:
+            assert "Trading history starts" not in prompt, step
+        else:
+            said = f"Trading history starts {days[0]:%Y-%m-%d} ({bars} bars).{missing}"
+            assert f"{said}\nThe instrument to analyze is `NEWCO`" in prompt, step
+    for name, average in (("close_50_sma", "50-day"), ("close_200_sma", "200-day")):
+        for value in (indicator(name)["2026-12-24"], snapshot()[name]):
+            assert value.startswith("N/A") is (average in (missing or "")), (name, value)
 
 
 def test_history_cut_at_five_years_is_not_a_new_listing(graph, yahoo):

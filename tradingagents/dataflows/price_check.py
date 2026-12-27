@@ -9,12 +9,12 @@ completed trading day on or before it, read from the bars that were served.
 import pandas as pd
 
 from tradingagents.dataflows.errors import VendorError
-from tradingagents.dataflows.history import is_cut
+from tradingagents.dataflows.history import is_cut, too_few_bars
 from tradingagents.dataflows.prices import load_ohlcv
 from tradingagents.dataflows.sessions import NEW_YORK, hours, is_us_stock, last_session
 from tradingagents.dataflows.symbols import normalize_symbol
 
-# A stock with fewer trading days than this behind it is a new listing: one year.
+# A stock with fewer daily bars than this is a new listing: one year of trading days.
 NEW_LISTING_DAYS = 252
 
 
@@ -38,7 +38,7 @@ def check_prices(symbol: str, run_date: str) -> dict:
     requested = pd.Timestamp(run_date)
     check.update(
         first_bar=f"{days.iloc[0]:%Y-%m-%d}", bars=len(data),
-        new_listing=not is_cut(data) and int((days < requested).sum()) < NEW_LISTING_DAYS,
+        new_listing=not is_cut(data) and len(data) < NEW_LISTING_DAYS,
     )
     if completed.empty:
         return {**check, "problem": f"{symbol} has no completed trading day on or before {run_date}"}
@@ -59,6 +59,17 @@ def check_prices(symbol: str, run_date: str) -> dict:
         notes.append(f"The reports may quote a {days.iloc[-1]:%Y-%m-%d} price: it is a live price, not a close.")
     check["note"] = " ".join(notes)
     return check
+
+
+def listing_sentence(check: dict) -> str:
+    """Since when a new listing trades, and which long averages the indicator tool will not give."""
+    missing = [name for name, indicator in (("50-day", "close_50_sma"), ("200-day", "close_200_sma"))
+               if too_few_bars(indicator, check["bars"])]
+    sentence = f"Trading history starts {check['first_bar']} ({check['bars']} bars)."
+    if missing:
+        noun = "averages are" if len(missing) > 1 else "average is"
+        sentence += f" The {' and '.join(missing)} {noun} not available."
+    return sentence
 
 
 def _us_notes(requested: pd.Timestamp, price_day: pd.Timestamp) -> tuple[list[str], bool]:

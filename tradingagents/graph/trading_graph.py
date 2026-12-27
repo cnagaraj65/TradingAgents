@@ -16,7 +16,7 @@ from tradingagents.agents.context import (
 from tradingagents.agents.rating import RATING_REVIEW, run_rating
 from tradingagents.dataflows.config import run_config, run_config_context, set_config
 from tradingagents.dataflows.date_window import get_current_date, is_historical
-from tradingagents.dataflows.price_check import check_prices
+from tradingagents.dataflows.price_check import check_prices, listing_sentence
 from tradingagents.dataflows.prices import PriceRun, enter_price_run, price_run
 from tradingagents.dataflows.symbols import safe_ticker_component
 from tradingagents.default_config import DEFAULT_CONFIG
@@ -353,8 +353,7 @@ class TradingAgentsGraph:
         update = {"price_check": check}
         if check["new_listing"]:
             update["instrument_context"] = (
-                f"Trading history starts {check['first_bar']} ({check['bars']} bars). "
-                f"Long averages are not available.\n{get_instrument_context_from_state(state)}")
+                f"{listing_sentence(check)}\n{get_instrument_context_from_state(state)}")
         return update
 
     def _memory_step(self, state):
