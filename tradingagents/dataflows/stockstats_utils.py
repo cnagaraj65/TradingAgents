@@ -1,12 +1,12 @@
 import time
 import logging
+import os
 
 import pandas as pd
 import yfinance as yf
 from yfinance.exceptions import YFRateLimitError
 from stockstats import wrap
 from typing import Annotated
-import os
 from .config import get_config
 
 logger = logging.getLogger(__name__)
@@ -45,17 +45,24 @@ def _clean_dataframe(data: pd.DataFrame) -> pd.DataFrame:
     return data
 
 
-def load_ohlcv(symbol: str, curr_date: str) -> pd.DataFrame:
-    """Fetch OHLCV data with caching, filtered to prevent look-ahead bias.
-
-    Downloads 15 years of data up to today and caches per symbol. On
-    subsequent calls the cache is reused. Rows after curr_date are
-    filtered out so backtests never see future prices.
+def _ensure_polygon_cache(symbol: str, curr_date: str) -> str | None:
     """
-    config = get_config()
-    curr_date_dt = pd.to_datetime(curr_date)
+    Download 5 years of daily bars from Polygon.io and save to the data cache.
 
-    # Cache uses a fixed window (15y to today) so one file per symbol
+    Returns the cache file path on success, or None if Polygon is unavailable.
+    Called by polygon_stock.py before indicator calculations so that
+    load_ohlcv picks up the Polygon data instead of fetching from yfinance.
+    """
+    try:
+        from polygon import RESTClient
+    except ImportError:
+        return None
+
+    polygon_key = os.getenv("POLYGON_API_KEY", "")
+    if not polygon_key or polygon_key == "your_polygon_key_here":
+        return None
+
+    config = get_config()
     today_date = pd.Timestamp.today()
     start_date = today_date - pd.DateOffset(years=5)
     start_str = start_date.strftime("%Y-%m-%d")
@@ -64,11 +71,115 @@ def load_ohlcv(symbol: str, curr_date: str) -> pd.DataFrame:
     os.makedirs(config["data_cache_dir"], exist_ok=True)
     data_file = os.path.join(
         config["data_cache_dir"],
-        f"{symbol}-YFin-data-{start_str}-{end_str}.csv",
+        f"{symbol}-Polygon-data-{start_str}-{end_str}.csv",
     )
 
     if os.path.exists(data_file):
+        return data_file  # already cached
+
+    client = RESTClient(api_key=polygon_key)
+    delay = 5
+    rows: list[dict] = []
+
+    for attempt in range(3):
+        try:
+            bars = client.list_aggs(
+                ticker=symbol.upper(),
+                multiplier=1,
+                timespan="day",
+                from_=start_str,
+                to=end_str,
+                adjusted=True,
+                sort="asc",
+                limit=50_000,
+            )
+            rows = [
+                {
+                    "Date": pd.Timestamp(b.timestamp, unit="ms", tz="UTC")
+                    .tz_localize(None)
+                    .normalize(),
+                    "Open": b.open,
+                    "High": b.high,
+                    "Low": b.low,
+                    "Close": b.close,
+                    "Volume": b.volume,
+                }
+                for b in bars
+            ]
+            break
+        except Exception as exc:
+            if "429" in str(exc) and attempt < 2:
+                logger.warning(
+                    f"Polygon rate limit — waiting {delay}s (attempt {attempt + 1}/3)"
+                )
+                time.sleep(delay)
+                delay *= 2
+            else:
+                raise
+
+    if not rows:
+        return None
+
+    df = pd.DataFrame(rows)
+    df.to_csv(data_file, index=False)
+    return data_file
+
+
+def load_ohlcv(symbol: str, curr_date: str) -> pd.DataFrame:
+    """Fetch OHLCV data with caching, filtered to prevent look-ahead bias.
+
+    Uses Polygon.io when POLYGON_API_KEY is set in the environment;
+    falls back to yfinance otherwise.  On subsequent calls the cache
+    is reused.  Rows after curr_date are filtered out so backtests
+    never see future prices.
+    """
+    config = get_config()
+    curr_date_dt = pd.to_datetime(curr_date)
+
+    today_date = pd.Timestamp.today()
+    start_date = today_date - pd.DateOffset(years=5)
+    start_str = start_date.strftime("%Y-%m-%d")
+    end_str = today_date.strftime("%Y-%m-%d")
+
+    os.makedirs(config["data_cache_dir"], exist_ok=True)
+
+    # Prefer Polygon when a valid API key is present
+    polygon_key = os.getenv("POLYGON_API_KEY", "")
+    use_polygon = bool(polygon_key and polygon_key != "your_polygon_key_here")
+
+    if use_polygon:
+        data_file = os.path.join(
+            config["data_cache_dir"],
+            f"{symbol}-Polygon-data-{start_str}-{end_str}.csv",
+        )
+    else:
+        data_file = os.path.join(
+            config["data_cache_dir"],
+            f"{symbol}-YFin-data-{start_str}-{end_str}.csv",
+        )
+
+    if os.path.exists(data_file):
         data = pd.read_csv(data_file, on_bad_lines="skip")
+    elif use_polygon:
+        polygon_file = _ensure_polygon_cache(symbol, curr_date)
+        if polygon_file and os.path.exists(polygon_file):
+            data = pd.read_csv(polygon_file, on_bad_lines="skip")
+        else:
+            # Polygon failed — fall back to yfinance silently
+            logger.warning(
+                f"[load_ohlcv] Polygon fetch failed for {symbol}; "
+                "falling back to yfinance."
+            )
+            data = yf_retry(lambda: yf.download(
+                symbol,
+                start=start_str,
+                end=end_str,
+                multi_level_index=False,
+                progress=False,
+                auto_adjust=True,
+            ))
+            data = data.reset_index()
+            data.to_csv(data_file, index=False)
     else:
         data = yf_retry(lambda: yf.download(
             symbol,

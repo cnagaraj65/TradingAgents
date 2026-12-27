@@ -217,3 +217,17 @@ __marimo__/
 
 # Cache
 **/data_cache/
+MRVL.json
+results/AAOI/TradingAgentsStrategy_logs/full_states_log_2026-04-10.json
+results/ADTN/TradingAgentsStrategy_logs/full_states_log_2026-04-14.json
+results/AEHR/TradingAgentsStrategy_logs/full_states_log_2026-04-15.json
+results/DELL/TradingAgentsStrategy_logs/full_states_log_2026-05-09.json
+results/MAC/TradingAgentsStrategy_logs/full_states_log_2026-04-14.json
+results/MDU/TradingAgentsStrategy_logs/full_states_log_2026-05-07.json
+results/MKL/TradingAgentsStrategy_logs/full_states_log_2026-05-09.json
+results/MRVL/TradingAgentsStrategy_logs/full_states_log_2026-04-09.json
+results/MRVL/TradingAgentsStrategy_logs/full_states_log_2026-04-14.json
+results/MRVL/TradingAgentsStrategy_logs/full_states_log_2026-04-15.json
+results/MRVL/TradingAgentsStrategy_logs/full_states_log_2026-05-25.json
+results/NVDA/TradingAgentsStrategy_logs/full_states_log_2026-04-14.json
+results/OPLN/TradingAgentsStrategy_logs/full_states_log_2026-05-07.json
