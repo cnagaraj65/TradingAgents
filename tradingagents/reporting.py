@@ -10,6 +10,7 @@ from datetime import datetime
 from pathlib import Path
 
 from tradingagents.agents.rating import run_rating
+from tradingagents.agents.verdict import veto_evidence
 
 FACTS_NOT_CHECKED = "Facts not checked"
 
@@ -37,8 +38,8 @@ def verdict_rows(final_state: dict) -> list[tuple[str, str]]:
         rows.append((f"Rule {rule['rule']}", f"{rule['result']}: {rule['reason'].rstrip('.')}. Inputs: {rule['inputs']}. "
                                              f"Limit: {rule['limit']}. Source: {rule['source']}."))
     for veto in verdict["vetoes"]:
-        said = f", {veto['reason']}: {veto['claim']} \"{veto['quote']}\"" if veto["reason"] else ""
-        no_effect = "; it does not apply to this rating" if veto["result"] == "accepted" and not verdict["rules"] else ""
+        said = f", {veto['reason']}: {veto['claim']} {veto_evidence(veto)}" if veto["reason"] else ""
+        no_effect = "; it does not apply to this rating" if veto["result"] in ("accepted", "data conflict") and not verdict["rules"] else ""
         rows.append((f"Veto {veto['result']}", f"{veto['agent']}{said} ({veto['why']}{no_effect})"))
     rows += [("Warning", warning) for warning in verdict["warnings"]]
     if size := verdict["size"]:

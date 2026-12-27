@@ -55,8 +55,21 @@ def levels(entry=100.0, stop=95.0, target=115.0, action="Buy"):
             "stop": {"value": stop, "agent": "Trader"}, "target": {"value": target, "agent": "Portfolio Manager"}}
 
 
-def veto(reason, quote, agent="Bear Researcher", claim="c"):
-    return {"agent": agent, "reason": reason, "claim": claim, "quote": quote}
+def veto(reason, quote="", agent="Bear Researcher", claim="c", figures=()):
+    return {"agent": agent, "reason": reason, "claim": claim, "quote": quote, "figures": list(figures)}
+
+
+def figure(number, quote, measure="Free cash flow", period="FY2026"):
+    return {"measure": measure, "period": period, "number": number, "quote": quote}
+
+
+WRONG = "the input data is wrong"
+FCF_NEWS = "Free cash flow for FY2026 was $5.1B."
+FCF_ROW = "| Free cash flow, FY2026 | $7.6B |"
+# One measure and one period with two numbers, in two reports.
+CONFLICTING = {**REPORTS, "news_report": f"{REPORTS['news_report']}\n\n{FCF_NEWS}",
+               "fundamentals_report": f"{REPORTS['fundamentals_report']}\n{FCF_ROW}"}
+CONFLICT = veto(WRONG, figures=[figure("$5.1B", FCF_NEWS), figure("$7.6B", FCF_ROW)])
 
 
 def run(rating="Buy", facts=RISING, final=None, earnings=None, **state):
@@ -93,7 +106,7 @@ def test_a_buy_that_passes_every_rule_stands(rating):
 
 BAD = {"levels": levels(entry=None, stop=None, target=None), "facts": facts_of([100 - i / 10 for i in range(300)]),
        "earnings": {"status": "known", "date": DAY.isoformat(), "source": "Yahoo Finance"},
-       "vetoes": [veto("the input data is wrong", MARGINS), veto("a pending deal pins the price", DEAL)]}
+       "vetoes": [CONFLICT, veto("a pending deal pins the price", DEAL)], **CONFLICTING}
 
 
 @pytest.mark.parametrize("rating", ["Hold", "Underweight", "Sell", "REVIEW"])
@@ -222,8 +235,8 @@ def test_every_failed_rule_is_named():
 # --- vetoes --------------------------------------------------------------------
 
 @pytest.mark.parametrize("rating", ["Buy", "Overweight"])
-@pytest.mark.parametrize("reason, quote", [("a pending deal pins the price", DEAL), ("the input data is wrong", MARGINS)])
-def test_an_accepted_veto_turns_a_buy_into_no_trade(rating, reason, quote):
+def test_an_accepted_veto_turns_a_buy_into_no_trade(rating):
+    reason, quote = "a pending deal pins the price", DEAL
     verdict = run(rating, vetoes=[veto(reason, quote)])
     assert verdict["verdict"] == "No trade" and verdict["agents_rating"] == rating
     row, = verdict["vetoes"]
@@ -241,7 +254,7 @@ def test_a_bear_case_quote_about_falling_margins_does_not_change_a_buy():
     assert MARGINS in warning and "Bear Researcher" in warning
 
 
-@pytest.mark.parametrize("reason", ["a pending deal pins the price", "the input data is wrong", "fundamentals are deteriorating"])
+@pytest.mark.parametrize("reason", ["a pending deal pins the price", "fundamentals are deteriorating"])
 def test_a_quote_that_is_in_no_report_is_not_accepted(reason):
     verdict = run(vetoes=[veto(reason, "Margins collapsed to zero overnight.")])
     assert verdict["verdict"] == "Buy" and verdict["warnings"] == []
@@ -262,6 +275,24 @@ def test_only_a_whole_sentence_or_table_row_of_a_report_counts(quote, where):
     assert quote_found(quote, REPORTS) == where
 
 
+@pytest.mark.parametrize("quote, found", [
+    ("The vendor's cash flow ($5.1B) does not fit.", True),
+    ("Data inconsistency: The vendor's cash flow ($5.1B) does not fit.", True),
+    ("The vendor's cash flow ($5.1B) does not fit. Check it.", True),
+    ("Sales rose. The mix worsened.", True),            # the second sentence's label left out
+    ("cash flow ($5.1B) does not fit.", False),         # leaves out other words
+    ("The vendor's cash flow does not fit.", False),
+    ("The vendor's cash flow ($5.2B) does not fit.", False),
+    ("Data gap: The vendor's cash flow ($5.1B) does not fit.", False),
+    ("Data inconsistency:", False),
+    ("it fell.", False),                                # a label that is not bold is part of its sentence
+])
+def test_a_bold_label_before_a_sentence_may_be_left_out_and_nothing_else(quote, found):
+    report = ("- **Data inconsistency:** The vendor's cash flow ($5.1B) does not fit. Check it.\n"
+              "- Sales rose. **Mix**: The mix worsened.\n- Margin: it fell.")
+    assert quote_found(quote, {"news_report": report}) == ("news report" if found else None)
+
+
 def test_a_sentence_broken_over_two_lines_is_whole_and_a_tables_column_names_are_no_evidence():
     report = {"news_report": "Sales rose 4%\nin the U.S. market. More follows.\n\n| Item | Value |\n|---|---|\n| Debt | $2B |"}
     assert quote_found("Sales rose 4% in the U.S. market.", report) == "news report"
@@ -278,8 +309,8 @@ def test_a_sentence_broken_over_two_lines_is_whole_and_a_tables_column_names_are
 def test_a_veto_field_is_read_however_it_is_written(written, count):
     vetoes = schemas.DebateTurn(argument="a", vetoes=written).vetoes
     assert len(vetoes) == count
-    for row in run(vetoes=[{"agent": "Bear Researcher", **v.model_dump()} for v in vetoes])["vetoes"]:
-        assert row["result"] == "not accepted"
+    verdict = run(vetoes=[{"agent": "Bear Researcher", **v.model_dump()} for v in vetoes])
+    assert verdict["verdict"] == "Buy" and all(row["result"] in ("not accepted", "would have vetoed") for row in verdict["vetoes"])
 
 
 def test_a_veto_that_could_not_be_read_is_for_review():
@@ -287,6 +318,143 @@ def test_a_veto_that_could_not_be_read_is_for_review():
     verdict = run(vetoes=unread)
     assert verdict["verdict"] == "REVIEW" and "Neutral Analyst" in verdict["reason"]
     assert run("Sell", vetoes=unread)["verdict"] == "Sell"
+
+
+# --- "the input data is wrong" --------------------------------------------------
+
+# Lines of the live DELL run of 2026-12-27, and its two vetoes as the agents gave them.
+DELL = {
+    "fundamentals_report": (
+        "| Metric | Value |\n|---|---|\n| Forward EPS | $34.93 (implies ~47% growth) |\n\n"
+        "- **Data inconsistency:** The vendor's TTM free cash flow ($5.1B) does not reconcile with the 9M YTD implied "
+        "FCF ($7.6B) unless Q4 FY26 was negative. Verify before relying on either figure."),
+    "news_report": "- **Raised FY2027 outlook:** Revenue of about $202B and EPS of about $29.68.",
+}
+FORWARD_ROW = "Forward EPS | $34.93 (implies ~47% growth)"
+OUTLOOK = "Revenue of about $202B and EPS of about $29.68."
+RECONCILE = ("The vendor's TTM free cash flow ($5.1B) does not reconcile with the 9M YTD implied FCF ($7.6B) "
+             "unless Q4 FY26 was negative.")
+
+
+def warned(verdict, rating="Buy"):
+    """The one veto, which only warned."""
+    row, = verdict["vetoes"]
+    assert (verdict["verdict"], row["result"], verdict["reason"]) == (rating, "would have vetoed", "")
+    assert len(verdict["warnings"]) == 1 and WRONG in verdict["warnings"][0]
+    return row
+
+
+@pytest.mark.parametrize("agent, quote", [("Bear Researcher", FORWARD_ROW), ("Conservative Analyst", RECONCILE)])
+@pytest.mark.parametrize("figures", [None, []])
+def test_the_two_vetoes_of_the_live_dell_run_are_warnings(agent, quote, figures):
+    given = {k: v for k, v in veto(WRONG, quote, agent).items() if k != "figures"}
+    verdict = run(**DELL, vetoes=[given if figures is None else {**given, "figures": figures}])
+    row = warned(verdict)
+    assert row["found_in"] == "fundamentals report" and quote in verdict["warnings"][0] and "two figures" in row["why"]
+
+
+@pytest.mark.parametrize("figures, why", [
+    # As the rule asks for them, honestly named: the periods differ.
+    ([figure("$34.93", FORWARD_ROW, "EPS", "forward"), figure("$29.68", OUTLOOK, "EPS", "FY2027")], "period"),
+    ([figure("$5.1B", RECONCILE, period="TTM"), figure("$7.6B", RECONCILE, period="9M YTD")], "period"),
+    # Named alike, though the reports' own words say that they differ.
+    ([figure("$34.93", FORWARD_ROW, "EPS", "FY2027"),
+      figure("$29.68", "Raised FY2027 outlook: Revenue of about $202B and EPS of about $29.68.", "EPS", "FY2027")], "period"),
+    ([figure("$34.93", FORWARD_ROW, "EPS", "FY2027"), figure("$29.68", OUTLOOK, "EPS", "FY2027")], "period"),   # its label left out
+    ([figure("$5.1B", RECONCILE, period="FY26"), figure("$7.6B", RECONCILE, period="FY26")], "period"),
+])
+def test_the_dell_figures_are_no_conflict_even_when_both_are_given(figures, why):
+    assert why in warned(run(**DELL, vetoes=[veto(WRONG, figures=figures)]))["why"]
+
+
+@pytest.mark.parametrize("rating", ["Buy", "Overweight"])
+def test_a_true_conflict_gives_review_on_a_buy_that_passes_every_rule(rating):
+    verdict = run(rating, **CONFLICTING, vetoes=[CONFLICT])
+    assert verdict["verdict"] == "REVIEW" and failed(verdict) == [] and verdict["start"] == rating
+    row, = verdict["vetoes"]
+    assert row["result"] == "data conflict"
+    assert [(f["number"], f["found_in"]) for f in row["figures"]] == [("$5.1B", "news report"), ("$7.6B", "fundamentals report")]
+    for part in ("Bear Researcher", "Free cash flow, FY2026", "$5.1B", "$7.6B", "news report", "fundamentals report", FCF_NEWS):
+        assert part in verdict["reason"], part
+
+
+def test_with_a_failed_rule_it_is_still_no_trade_and_the_conflict_stands_beside_it():
+    verdict = run(**CONFLICTING, vetoes=[CONFLICT], levels=levels(stop=80))
+    assert verdict["verdict"] == "No trade" and "Rule 2 Stop failed" in verdict["reason"]
+    assert "$5.1B" in verdict["reason"] and "$7.6B" in verdict["reason"]
+
+
+@pytest.mark.parametrize("rating", ["Hold", "Underweight", "Sell"])
+def test_a_conflict_changes_no_other_rating(rating):
+    verdict = run(rating, **CONFLICTING, vetoes=[CONFLICT])
+    assert verdict["verdict"] == rating and verdict["reason"] == "" and verdict["vetoes"][0]["result"] == "data conflict"
+
+
+def test_a_pending_deal_beside_a_conflict_is_still_no_trade():
+    verdict = run(**CONFLICTING, vetoes=[CONFLICT, veto("a pending deal pins the price", DEAL)])
+    assert verdict["verdict"] == "No trade"
+
+
+A, B = CONFLICT["figures"]
+
+
+@pytest.mark.parametrize("figures, why", [
+    ([A], "two figures"), ([A, B, A], "two figures"),
+    ([A, {**B, "quote": "Free cash flow for FY2026 was $7.6B."}], "not found"),
+    ([A, {**B, "quote": ""}], "not found"),
+    ([A, {**B, "number": "$7.7B"}], "does not appear"),
+    ([A, {**B, "number": ""}], "does not appear"),
+    ([A, {**B, "number": "2026"}], "does not appear"),          # a year is not the figure
+    ([A, {**B, "number": "$7.6M"}], "does not appear"),
+    ([A, {**B, "measure": "Operating cash flow"}], "measure"),
+    ([A, {**B, "measure": ""}], "measure"),
+    ([A, {**B, "period": "TTM"}], "period"),
+    ([{**A, "period": ""}, {**B, "period": ""}], "period"),
+    ([{**A, "period": "not stated"}, {**B, "period": "not stated"}], "period"),
+])
+def test_anything_less_only_warns(figures, why):
+    assert why in warned(run(**CONFLICTING, vetoes=[veto(WRONG, figures=figures)]))["why"]
+
+
+@pytest.mark.parametrize("one, other, conflict", [
+    ("$5.1B", "$5.14B", False), ("$5.1B", "5.1 billion", False), ("$5.1B", "$5,100M", False), ("$5.1B", "$5.2B", True),
+    ("$5.1B", "$5.16B", True), ("26", "27", True), ("14.0%", "14%", False), ("14.0%", "15%", True),
+    ("-$1.2B", "$1.2B", True), ("$5.1B", "5.1%", False), ("$5.1B", "€7.6B", False), ("$5.1B", "7,600", False),
+    ("**$34.93**", "$29.68", True),
+])
+def test_numbers_must_differ_by_more_than_rounding_and_be_of_one_kind(one, other, conflict):
+    lines = [f"The figure for FY2026 is {one} here.", f"The figure for FY2026 was {other} there."]
+    figures = [figure(number, line) for number, line in zip((one, other), lines, strict=True)]
+    verdict = run(news_report="\n\n".join(lines), vetoes=[veto(WRONG, figures=figures)])
+    assert verdict["verdict"] == ("REVIEW" if conflict else "Buy")
+
+
+@pytest.mark.parametrize("one, other, conflict", [
+    ("Non-GAAP EPS for Q3 FY27 was $9.45.", "Diluted EPS for Q3 FY27 was $8.82.", False),
+    ("GAAP EPS for Q3 FY27 was $9.45.", "Adjusted EPS for Q3 FY27 was $8.82.", False),
+    ("EPS for Q3 FY27 was $9.45.", "EPS for FY27 was $8.82.", False),
+    ("EPS for Q3 FY27 was $9.45.", "EPS for Q3 FY26 was $8.82.", False),
+    ("EPS for Q3 FY27 was $9.45.", "EPS for Q3 fiscal 2027 was $8.82.", True),
+    ("Non-GAAP EPS for Q3 FY27 was $9.45.", "Adjusted EPS for Q3 FY27 was $8.82.", True),
+])
+def test_the_quotes_own_words_outrank_the_names_the_agent_gives(one, other, conflict):
+    figures = [figure("$9.45", one, "EPS", "Q3 FY27"), figure("$8.82", other, "EPS", "third quarter FY2027")]
+    verdict = run(news_report=f"{one}\n\n{other}", vetoes=[veto(WRONG, figures=figures)])
+    assert verdict["verdict"] == ("REVIEW" if conflict else "Buy")
+
+
+@pytest.mark.parametrize("written, count", [
+    (None, 0), ("", 0), ("two", 0), (3, 0), ({"number": 5.1}, 1), ('[{"number": "5"}, {"number": "6"}]', 2), ([None, "x"], 0),
+])
+def test_figures_written_oddly_do_not_lose_the_answer(written, count):
+    got, = schemas.DebateTurn(argument="a", vetoes=[{"reason": WRONG, "figures": written}]).vetoes
+    assert len(got.figures) == count
+
+
+def test_the_agents_are_told_what_is_no_contradiction():
+    from tradingagents.agents.debate import _ASK
+    assert "different periods" in _ASK and "GAAP" in _ASK and "adjusted" in _ASK
+    assert "REVIEW" not in _ASK and "No trade" not in _ASK
 
 
 def test_the_same_veto_in_a_later_round_is_shown_once():
@@ -511,6 +679,23 @@ def test_nothing_an_agent_reads_holds_a_rule_a_limit_or_a_result(graph, yahoo, t
     for text in ("7.654", "2.468", "0.7531", "12.121", "6.543", "19.753", "No trade", "eward to risk", "would have vetoed",
                  "Stop: ", "1 Trend", "2 Stop", "Earnings date", "maximum position", "8%", "12.5%", "0.75%"):
         assert not [p for p in read if text in p], text
+
+
+def test_a_data_conflict_in_a_run_shows_both_figures_and_sources(graph, yahoo, tmp_path, monkeypatch):  # noqa: F811
+    yahoo.bars = long_history()
+    monkeypatch.setitem(STRUCTURED, schemas.SentimentReport, STRUCTURED[schemas.SentimentReport].model_copy(
+        update={"narrative": f"{FCF_NEWS}\n\n{FCF_ROW}"}))
+    answers(monkeypatch)
+    monkeypatch.setitem(STRUCTURED, schemas.DebateTurn, schemas.DebateTurn(argument="My case.", vetoes=[
+        {"reason": WRONG, "claim": "c", "figures": CONFLICT["figures"]}]))
+    g = graph(Model(structured=True), fact_check=FACT_LIMITS, verdict=RULES)
+    state, rating = g.propagate("OLDCO", "2026-12-24")
+    assert rating == "REVIEW" and state["verdict"]["size"] is None
+    assert [e["rating"] for e in g.memory_log.load_entries()] == ["Buy"]
+    text = g.save_reports(state, "OLDCO", tmp_path / "report").read_text(encoding="utf-8")
+    header = text.partition("## I.")[0]
+    assert "Veto data conflict" in header and header.count("sentiment report") >= 2 and FCF_NEWS in header
+    assert logged(tmp_path, "2026-12-24")["verdict"]["vetoes"][0]["figures"][1]["number"] == "$7.6B"
 
 
 def test_an_accepted_veto_in_a_run(graph, yahoo, monkeypatch):  # noqa: F811

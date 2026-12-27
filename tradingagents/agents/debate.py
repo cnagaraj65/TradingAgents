@@ -17,9 +17,9 @@ Give your answer in two fields.
 - argument: the full argument asked for above.
 - vetoes: normally an empty list. Add an entry only when one of these is true and an analyst report above says so:
   - "{VetoReason.DEAL}": a signed deal, such as a takeover, now fixes what a share will fetch.
-  - "{VetoReason.DATA}": a figure in the reports is impossible or contradicts another one. Data that is missing or unverified is not wrong.
+  - "{VetoReason.DATA}": the reports give two different numbers for the same measure and the same period. Give both in figures, each with its measure, its period, its number and its own quote. Figures for different periods are not a contradiction, nor is a GAAP figure against an adjusted one. Data that is missing or unverified is not wrong.
   - "{VetoReason.FUNDAMENTALS}": the company's reported results are getting worse.
-  Each entry names the reason, says in one sentence what is wrong, and quotes one whole sentence or one whole table row, copied word for word from an analyst report. Everything else you object to belongs in the argument.
+  Each entry names the reason and says in one sentence what is wrong. Every quote is one whole sentence or one whole table row, copied word for word from an analyst report above. Everything else you object to belongs in the argument.
 
 {NO_EXTERNAL_TOOLS}"""
 

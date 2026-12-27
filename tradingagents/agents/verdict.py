@@ -2,7 +2,8 @@
 
 It starts from the agents' rating and can only take a buy away: a Buy or Overweight that
 fails a rule, or that a debate agent rightly vetoed, becomes "No trade", and one that cannot
-be judged becomes REVIEW. Every other rating stands as it is, and nothing raises one.
+be judged, or whose reports contradict each other, becomes REVIEW. Every other rating stands
+as it is, and nothing raises one.
 
 The rules read the run's own prices, the levels in the agents' typed fields and the earnings
 calendar, never prose. The limits are ``verdict`` in the config. ``_LIMITS`` lists them.
@@ -15,6 +16,7 @@ import re
 from collections.abc import Callable
 from datetime import date
 
+from tradingagents.agents.data_conflict import why_no_conflict
 from tradingagents.agents.rating import RATING_NO_TRADE, RATING_REVIEW
 from tradingagents.agents.schemas import LEVEL_LABELS, VetoReason
 from tradingagents.dataflows.date_window import is_historical
@@ -24,8 +26,8 @@ from tradingagents.portfolio import PortfolioContext
 
 PASS, FAIL, NOT_TESTED, NOT_APPLICABLE = "PASS", "FAIL", "NOT TESTED", "NOT APPLICABLE"
 TREND, STOP, REWARD, EARNINGS = "1 Trend", "2 Stop", "3 Reward to risk", "6 Earnings"
-ACCEPTED, NOT_ACCEPTED, WARNING_ONLY, UNREAD = (
-    "accepted", "not accepted", "would have vetoed", "could not be read")
+ACCEPTED, NOT_ACCEPTED, WARNING_ONLY, CONFLICT, UNREAD = (
+    "accepted", "not accepted", "would have vetoed", "data conflict", "could not be read")
 PAST_RUN_SIZE = "My portfolio file is current, not from that date"
 
 _LIMITS = ("fast_average_days", "slow_average_days", "month_days", "year_days", "max_stop_pct",
@@ -152,6 +154,7 @@ def _earnings(earnings: dict, run_date: str, limits: dict) -> tuple[dict, str | 
 # --- vetoes ---------------------------------------------------------------------
 
 _LISTED = re.compile(r"^\s*(?:>\s*)*(?:(?:[-+*•]|\d+[.)])\s+)?")
+_LABEL = re.compile(r"\s*(\*\*|__)(?:(?!\1).)+(?::\1|\1\s?:)\s*")       # "**Data gap:** ", which a quote may leave out
 _TABLE_RULE = re.compile(r"^\s*\|?[\s:|-]*-[\s:|-]*$")
 _SAME = str.maketrans({"“": '"', "”": '"', "’": "'", "‘": "'", "–": "-", "—": "-", "−": "-", "\u00a0": " ",
                        "*": None, "`": None, "_": None, "\\": None, "…": "..."})
@@ -166,41 +169,74 @@ def _bare(text: str) -> str:
     return text.strip(" \"'.,;:!?")
 
 
-def _passages(report: str) -> list[list[str]]:
+def _sentence(text: str) -> tuple[str, str]:
+    """A sentence, and the same without the bold label it starts with, "" when nothing is left."""
+    return _words(text), _words(_LABEL.sub("", text, count=1) if _LABEL.match(text) else text)
+
+
+def _passages(report: str) -> list[list[tuple[str, str]]]:
     """The report as runs of whole sentences. A table row is a run by itself; headings are left out."""
     lines = report.splitlines()
-    runs: list[list[str]] = [[]]
+    runs: list[list[tuple[str, str]]] = [[]]
     for line, following in zip(lines, [*lines[1:], ""], strict=False):
         plain = line.strip()
         if not plain or plain.startswith("#") or _TABLE_RULE.match(plain):
             runs.append([])
         elif plain.startswith("|"):
             if not _TABLE_RULE.match(following):        # a table's column names state nothing
-                runs += [[_words(plain)], []]
+                runs += [[(_words(plain), "")], []]
         else:
             text = _LISTED.sub("", line)
             if text.strip() != plain:
                 runs.append([])
-            runs[-1] += [_words(s) for s in re.split(r"(?<=[.!?])[\"')\]*”]*\s+(?![a-z])", text) if s.strip()]
+            runs[-1] += [_sentence(s) for s in re.split(r"(?<=[.!?])[\"')\]*”]*\s+(?![a-z])", text) if s.strip()]
     return [run for run in runs if run]
+
+
+def _find(quote: str, reports: dict) -> tuple[str | None, str]:
+    """The report that holds ``quote``, and its own text there with every label; (None, "") without one."""
+    wanted = _bare(_words(_LISTED.sub("", quote or "")))
+    if not wanted:
+        return None, ""
+    for name, key in _REPORTS:
+        for run in _passages(reports.get(key) or ""):
+            for start in range(len(run)):
+                # Every reading so far that the quote could still go on from, labels kept or left out.
+                texts, whole = {""}, ""
+                for sentence in run[start:]:
+                    whole = f"{whole} {sentence[0]}".strip()
+                    texts = {f"{text} {way}".strip() for text in texts for way in sentence if way}
+                    if any(_bare(text) == wanted for text in texts):
+                        return name, whole
+                    texts = {text for text in texts if len(text) <= len(wanted) + 10 and _bare(text) in wanted}
+                    if not texts:
+                        break
+    return None, ""
 
 
 def quote_found(quote: str, reports: dict) -> str | None:
     """The report that holds ``quote`` as whole sentences or a whole table row, or None."""
-    wanted = _bare(_words(_LISTED.sub("", quote or "")))
-    if not wanted:
-        return None
-    for name, key in _REPORTS:
-        for run in _passages(reports.get(key) or ""):
-            for start in range(len(run)):
-                text = ""
-                for sentence in run[start:]:
-                    text = f"{text} {sentence}".strip()
-                    if _bare(text) == wanted:
-                        return name
-                    if len(text) > len(wanted) + 10:
-                        break
-    return None
+    return _find(quote, reports)[0]
+
+
+def _judge_figures(figures: list[dict], state: dict) -> tuple[list[dict], str]:
+    """The figures with the report each quote is in, and why they are no contradiction, or ""."""
+    shown, compared = [], []
+    for given in figures:
+        figure = {key: str(given.get(key) or "").strip() for key in ("measure", "period", "number", "quote")}
+        found, context = _find(figure["quote"], state)
+        shown.append({**figure, "found_in": found})
+        compared.append({**{key: _words(text) for key, text in figure.items()}, "found_in": found, "context": context})
+    return shown, why_no_conflict(compared)
+
+
+def veto_evidence(veto: dict) -> str:
+    """A judged veto's quotes with their sources, for a reader."""
+    if veto["figures"]:
+        return " against ".join(
+            f"{f['measure'] or 'no measure'}, {f['period'] or 'no period'}: {f['number'] or 'no number'}, "
+            f"\"{f['quote']}\" ({f['found_in'] or 'not found in a report'})" for f in veto["figures"])
+    return f"\"{veto['quote']}\" ({veto['found_in'] or 'not found in a report'})"
 
 
 def _judge_vetoes(vetoes: list[dict], state: dict) -> list[dict]:
@@ -210,14 +246,18 @@ def _judge_vetoes(vetoes: list[dict], state: dict) -> list[dict]:
         agent = veto["agent"]
         reason, claim, quote = (str(veto.get(k) or "").strip() for k in ("reason", "claim", "quote"))
         reason = reason.rstrip(".").lower()
-        row = {"agent": agent, "reason": reason, "claim": claim, "quote": quote, "found_in": None}
-        if (key := (agent, reason, quote, bool(veto.get("unread")))) in seen:
+        row = {"agent": agent, "reason": reason, "claim": claim, "quote": quote, "found_in": None, "figures": []}
+        if (key := (agent, reason, quote, str(veto.get("figures") or ""), bool(veto.get("unread")))) in seen:
             continue
         seen.add(key)
         if veto.get("unread"):
             row.update(result=UNREAD, why="its answer did not have the form that holds a veto")
         elif reason not in list(VetoReason):
             row.update(result=NOT_ACCEPTED, why="this is not a reason for a veto")
+        elif reason == VetoReason.DATA:
+            figures, why = _judge_figures(veto.get("figures") or [], state)
+            row.update(result=WARNING_ONLY if why else CONFLICT, figures=figures, found_in=quote_found(quote, state),
+                       why=why or "two reports, or two places in one, give one measure and period different numbers")
         elif (found := quote_found(quote, state)) is None:
             row.update(result=NOT_ACCEPTED, why="its quote was not found as a whole sentence or table row "
                                                 "in an analyst report")
@@ -286,7 +326,7 @@ def decide(state: dict, facts: dict | None, limits: dict) -> dict:
         "verdict": start, "agents_rating": agents_rating, "start": start, "reason": "", "rules": [],
         "vetoes": vetoes, "info": [], "size": None, "sizing": levels.get("sizing"),
         "levels": _level_rows(levels, close, buy),
-        "warnings": [f"{v['agent']}: {v['reason']}. \"{v['quote']}\" ({v['found_in']}). It changes nothing."
+        "warnings": [f"{v['agent']}: {v['reason']}. {veto_evidence(v)}. It changes nothing."
                      for v in vetoes if v["result"] == WARNING_ONLY],
     }
     if not priced:
@@ -304,6 +344,8 @@ def decide(state: dict, facts: dict | None, limits: dict) -> dict:
     reasons = [f"Rule {r['rule']} failed: {r['reason']}." for r in rules if r["result"] == FAIL]
     reasons += [f"{v['agent']} vetoed it: {v['reason']}. \"{v['quote']}\" ({v['found_in']})."
                 for v in vetoes if v["result"] == ACCEPTED]
+    conflicts = [f"The reports contradict each other, as {v['agent']} says: {veto_evidence(v)}."
+                 for v in vetoes if v["result"] == CONFLICT]
     unknown = [f"Rule {TREND} could not be tested: {rules[0]['reason']}."] if rules[0]["result"] == NOT_TESTED else []
     if unread := list(dict.fromkeys(v["agent"] for v in vetoes if v["result"] == UNREAD)):
         unknown.append(f"Whether {', '.join(unread)} raised a veto could not be read.")
@@ -311,7 +353,9 @@ def decide(state: dict, facts: dict | None, limits: dict) -> dict:
         result["verdict"] = RATING_REVIEW
     elif reasons:
         result["verdict"] = RATING_NO_TRADE
-    result["reason"] = " ".join(unknown + reasons)
+    elif conflicts:
+        result["verdict"] = RATING_REVIEW
+    result["reason"] = " ".join(unknown + reasons + conflicts)
     return result
 
 

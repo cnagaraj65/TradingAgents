@@ -394,6 +394,31 @@ def _text(value) -> str:
     return "" if value is None else str(value)
 
 
+class Figure(BaseModel):
+    """One of the two figures that contradict each other."""
+
+    measure: Annotated[str, BeforeValidator(_text)] = Field(
+        default="", description="What is measured, e.g. 'GAAP diluted EPS'. Word it the same way in both figures if it is the same.")
+    period: Annotated[str, BeforeValidator(_text)] = Field(
+        default="", description="The period the report gives for it, e.g. 'Q3 FY2027' or 'TTM'. Empty if the report gives none.")
+    number: Annotated[str, BeforeValidator(_text)] = Field(
+        default="", description="The number as the quote writes it, with its unit, e.g. '$5.1B'.")
+    quote: Annotated[str, BeforeValidator(_text)] = Field(
+        default="", description="The whole sentence or whole table row with this number, copied word for word from an analyst report.")
+
+
+def _figures(value) -> list:
+    """The figures that can be read. One that cannot must not lose the rest of the answer."""
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            return []
+    if isinstance(value, dict):
+        value = [value]
+    return [f for f in value if isinstance(f, (dict, Figure))] if isinstance(value, list) else []
+
+
 class Veto(BaseModel):
     """One veto, with its evidence."""
 
@@ -410,6 +435,10 @@ class Veto(BaseModel):
             "The evidence: one whole sentence, or one whole table row, copied word for word "
             "from one of the analyst reports in this prompt. Not from the debate, and not shortened."
         ),
+    )
+    figures: Annotated[list[Figure], BeforeValidator(_figures)] = Field(
+        default_factory=list,
+        description=f"Only for \"{VetoReason.DATA}\": the two figures that contradict each other.",
     )
 
 
