@@ -1,0 +1,8 @@
+[server]
+# Streamlit's file watcher walks every imported module's __path__. transformers
+# lazy-loads hundreds of submodules (some need torchvision), which floods the
+# terminal with tracebacks. Nothing here needs hot-reload of library code.
+fileWatcherType = "none"
+
+[browser]
+gatherUsageStats = false
