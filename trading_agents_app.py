@@ -18,6 +18,7 @@ sys.path.insert(0, os.path.dirname(__file__))
 
 from tradingagents.graph.trading_graph import TradingAgentsGraph
 from tradingagents.default_config import DEFAULT_CONFIG
+from decision_label import has_tool_markup, read_rating
 
 # ── Word document builder ─────────────────────────────────────────────────────
 def _md_to_doc(doc, text: str):
@@ -125,7 +126,13 @@ def build_word_doc(
     title = doc.add_heading(f"TradingAgents Report: {ticker}", 0)
     title.alignment = WD_ALIGN_PARAGRAPH.CENTER
 
-    meta = doc.add_paragraph(f"Analysis Date: {date_str}    |    Signal: {signal_label}")
+    meta = doc.add_paragraph(f"Analysis Date: {date_str}    |    Signal: ")
+    signal_run = meta.add_run(signal_label)
+    signal_run.bold = True
+    signal_run.font.color.rgb = RGBColor.from_string({
+        "Buy": "047857", "Overweight": "0E7490", "Hold": "A16207",
+        "Underweight": "C2410C", "Sell": "B91C1C",
+    }.get(signal_label, "475569"))
     meta.alignment = WD_ALIGN_PARAGRAPH.CENTER
 
     doc.add_paragraph()
@@ -206,10 +213,13 @@ st.markdown("""
         border-radius: 8px; padding: 20px; margin: 12px 0;
         font-size: 1.1rem; font-weight: 600;
     }
-    .buy  { background: #052e16; border: 1px solid #10b981; color: #10b981; }
-    .sell { background: #2d0a0a; border: 1px solid #ef4444; color: #ef4444; }
-    .hold { background: #2d2000; border: 1px solid #fbbf24; color: #fbbf24; }
-    .neutral { background: #1e293b; border: 1px solid #3b82f6; color: #3b82f6; }
+    /* .decision-box.x outranks ".stApp div", which would turn the text white */
+    .decision-box.buy         { background: #052e16; border: 1px solid #10b981; color: #10b981; }
+    .decision-box.overweight  { background: #083344; border: 1px dashed #22d3ee; color: #22d3ee; }
+    .decision-box.hold        { background: #2d2000; border: 1px solid #fbbf24; color: #fbbf24; }
+    .decision-box.underweight { background: #3b1a06; border: 1px dashed #fb923c; color: #fb923c; }
+    .decision-box.sell        { background: #2d0a0a; border: 1px solid #ef4444; color: #ef4444; }
+    .decision-box.review      { background: #1e293b; border: 1px solid #cbd5e1; color: #cbd5e1; }
     /* Checkbox labels */
     .stCheckbox label { color: #f1f5f9 !important; }
     /* Button labels */
@@ -251,12 +261,12 @@ with st.sidebar:
     st.subheader("Model Settings")
     deep_model = st.selectbox(
         "Deep Think LLM",
-        ["claude-sonnet-4-6", "claude-opus-4-6", "claude-sonnet-4-5-20250929"],
+        ["claude-sonnet-4-6", "claude-opus-4-6"],
         index=0,
     )
     quick_model = st.selectbox(
         "Quick Think LLM",
-        ["claude-haiku-4-5-20251001", "claude-sonnet-4-6", "claude-sonnet-4-5-20250929"],
+        ["claude-haiku-4-5-20251001", "claude-sonnet-4-6"],
         index=0,
     )
 
@@ -368,21 +378,14 @@ if status == "err":
 final_state, signal_str = payload
 decision_text = str(final_state.get("final_trade_decision") or signal_str or "")
 
-upper = decision_text.upper()
-if "BUY" in upper:
-    signal = "buy"
-elif "SELL" in upper:
-    signal = "sell"
-elif "HOLD" in upper:
-    signal = "hold"
-else:
-    signal = "neutral"
-
-signal_label = {"buy": "BUY", "sell": "SELL", "hold": "HOLD", "neutral": "ANALYSIS COMPLETE"}[signal]
+signal_label = read_rating(final_state.get("final_trade_decision"))
 
 with result_placeholder:
+    if has_tool_markup(final_state):
+        st.error("An agent invented tool results in this run. Do not rely on it.")
+
     st.markdown(
-        f'<div class="decision-box {signal}">Final Decision: {signal_label}</div>',
+        f'<div class="decision-box {signal_label.lower()}">Final Decision: {signal_label}</div>',
         unsafe_allow_html=True,
     )
 
