@@ -110,6 +110,7 @@ class TradingAgentsGraph:
             self.deep_thinking_llm,
             self.conditional_logic,
             max_tool_rounds,
+            self.config.get("fact_check"),
         )
 
         self.propagator = Propagator(
@@ -172,10 +173,12 @@ class TradingAgentsGraph:
             # The layout itself: a checkpoint saved when analysts ran one after
             # another has pending nodes this graph no longer has, and one saved
             # before the Memory Log step would resume without the lessons, one saved
-            # before the Price Check step without a price date.
+            # before the Price Check step without a price date, and one saved after an
+            # unchecked decision would hand its rating out.
             "analysts=parallel",
             "memory=parallel",
             "prices=checked",
+            "facts=checked",
             f"settings={digest}",
         ])
 
@@ -524,7 +527,10 @@ class TradingAgentsGraph:
             "investment_plan": final_state["investment_plan"],
             "final_trade_decision": final_state["final_trade_decision"],
             "final_rating": run_rating(final_state),
+            # What the Portfolio Manager said, beside what stands after the fact check.
+            "original_rating": final_state.get("original_rating", ""),
             "review_reason": final_state.get("review_reason", ""),
+            "fact_check": final_state.get("fact_check", []),
             "price_check": final_state.get("price_check", {}),
             "run_settings": self.run_settings(),
             # Who served the prices; the settings only name who was allowed to.

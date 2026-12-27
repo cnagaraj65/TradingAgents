@@ -65,6 +65,26 @@ def _fmt(value) -> str:
     return str(value)
 
 
+def latest_indicators(df: pd.DataFrame, names: Iterable[str] = DEFAULT_SNAPSHOT_INDICATORS) -> dict[str, float | str]:
+    """Each indicator on the last row of ``df``, or the words that say why it has none."""
+    # `df` keeps the original capitalized OHLCV columns (Open/High/Low/Close/
+    # Volume); stockstats `wrap()` lowercases columns and adds indicator
+    # columns, so raw prices are read from `df` and indicators from `stock_df`.
+    stock_df = wrap(df.copy())
+    values: dict[str, float | str] = {}
+    cut = is_cut(df)
+    for name in names:
+        if short := too_few_bars(name, len(df), cut):
+            values[name] = short
+            continue
+        try:
+            stock_df[name]  # triggers stockstats calculation
+            values[name] = stock_df.iloc[-1][name]
+        except Exception as exc:  # noqa: BLE001 — one bad indicator shouldn't sink the snapshot
+            values[name] = f"N/A ({type(exc).__name__})"
+    return values
+
+
 def build_verified_market_snapshot(
     symbol: str,
     as_of_date: str,
@@ -72,24 +92,9 @@ def build_verified_market_snapshot(
     indicators: Iterable[str] | None = None,
 ) -> str:
     """Render a ground-truth snapshot: latest OHLCV row, indicators, recent closes."""
-    # `df` keeps the original capitalized OHLCV columns (Open/High/Low/Close/
-    # Volume); stockstats `wrap()` lowercases columns and adds indicator
-    # columns, so read raw prices from `df` and indicators from `stock_df`.
     df = _verified_rows(symbol, as_of_date)
-    stock_df = wrap(df.copy())
-
-    selected = tuple(indicators or DEFAULT_SNAPSHOT_INDICATORS)
-    indicator_values: dict[str, str] = {}
-    cut = is_cut(df)
-    for name in selected:
-        if short := too_few_bars(name, len(df), cut):
-            indicator_values[name] = short
-            continue
-        try:
-            stock_df[name]  # triggers stockstats calculation
-            indicator_values[name] = _fmt(stock_df.iloc[-1][name])
-        except Exception as exc:  # noqa: BLE001 — one bad indicator shouldn't sink the snapshot
-            indicator_values[name] = f"N/A ({type(exc).__name__})"
+    indicator_values = {name: _fmt(value)
+                        for name, value in latest_indicators(df, tuple(indicators or DEFAULT_SNAPSHOT_INDICATORS)).items()}
 
     latest = df.iloc[-1]
     latest_date = _fmt(latest["Date"])

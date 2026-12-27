@@ -30,6 +30,14 @@ STOCKAI_CONFIG.update({
     "checkpoint_enabled": True,
     # Reddit shut down the RSS feeds this version reads (404 since November 2026).
     "reddit_enabled": False,
+    # The fact checker (tradingagents/agents/fact_check.py), all in percent.
+    "fact_check": {
+        "price_pct": 2.0,           # a stated current price from the last close: FAIL beyond it
+        "indicator_pct": 1.0,       # a quoted indicator from the verified snapshot: WARN
+        "entry_pct": 20.0,          # an entry from the last close: WARN
+        "stop_pct": 40.0,           # a stop from the last close: WARN
+        "same_level_pct": 1.0,      # the Trader's reasoning from its own fields: WARN
+    },
 })
 STOCKAI_CONFIG["data_vendors"].update({
     "core_stock_apis": "polygon,yfinance",

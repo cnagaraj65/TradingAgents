@@ -21,9 +21,11 @@ from tradingagents.agents import (
     create_trader,
 )
 from tradingagents.agents.analysts.turn import WRAP_UP
+from tradingagents.agents.fact_check import check_facts, failure_reason
 from tradingagents.agents.rating import RATING_REVIEW
 from tradingagents.agents.state import AgentState
-from tradingagents.agents.tool_markup import retry_invented_tools, review_reason
+from tradingagents.agents.tool_markup import retry_invented_tools
+from tradingagents.dataflows.price_facts import load_price_facts
 
 from .analyst_execution import build_analyst_execution_plan
 from .conditional_logic import ConditionalLogic
@@ -52,13 +54,22 @@ def _tools_or_done(state) -> str:
     return "tools" if state["messages"][-1].tool_calls else END
 
 
-def _decide(node):
-    """The Portfolio Manager's step, whose rating does not stand on invented tool results."""
+def _decide(node, limits: dict | None):
+    """The Portfolio Manager's step, whose rating stands only if the run's facts do.
+
+    The check belongs to the step, so no reader of the run, a stream included, sees
+    the rating before it.
+    """
     def step(state) -> dict:
         result = node(state)
-        reason = review_reason({**state, **result})
+        facts = load_price_facts(state["company_of_interest"], state["trade_date"]) if limits else None
+        rows = check_facts({**state, **result}, facts, limits)
+        result = {**result, "original_rating": result["final_rating"], "fact_check": rows}
+        reason = failure_reason(rows)
         if not reason:
             return result
+        logger.warning("%s: rating %s set to REVIEW. %s",
+                       state["company_of_interest"], result["original_rating"], reason)
         return {**result, "final_rating": RATING_REVIEW, "review_reason": reason,
                 "final_trade_decision": f"**Rating**: {RATING_REVIEW}\n\n{reason}\n\n---\n\n"
                                         "The Portfolio Manager's text, which is not a rating to act on:\n\n"
@@ -115,12 +126,14 @@ class GraphSetup:
         deep_thinking_llm: Any,
         conditional_logic: ConditionalLogic,
         max_tool_rounds: int,
+        fact_check: dict | None = None,
     ):
-        """Initialize with required components."""
+        """Initialize with required components. ``fact_check`` holds the fact checker's limits."""
         self.quick_thinking_llm = quick_thinking_llm
         self.deep_thinking_llm = deep_thinking_llm
         self.conditional_logic = conditional_logic
         self.max_tool_rounds = max_tool_rounds
+        self.fact_check = fact_check
 
     def setup_graph(
         self, selected_analysts=("market", "social", "news", "fundamentals"), memory_node=None,
@@ -172,7 +185,7 @@ class GraphSetup:
         workflow.add_node("Neutral Analyst", retry_invented_tools("Neutral Analyst", neutral_analyst))
         workflow.add_node("Conservative Analyst", retry_invented_tools("Conservative Analyst", conservative_analyst))
         workflow.add_node("Portfolio Manager",
-                          _decide(retry_invented_tools("Portfolio Manager", portfolio_manager_node)))
+                          _decide(retry_invented_tools("Portfolio Manager", portfolio_manager_node), self.fact_check))
 
         # The analysts work at the same time; the research debate starts once
         # every one of them has filed its report. The memory log settles past

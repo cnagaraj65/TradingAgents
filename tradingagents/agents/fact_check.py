@@ -1,0 +1,554 @@
+"""What the agents state as fact, compared with the run's own prices. No model is asked.
+
+It runs on the Portfolio Manager's step, before its rating reaches anyone. A FAIL turns
+the rating into REVIEW; a WARN is shown beside it. The levels in the Trader's fields are
+read from the fields. The rest is prose, and is matched narrowly: a sentence that is not
+clearly a claim is left alone, and one that is unclear is at most a WARN.
+
+The patterns read English. A report in another language is not checked by them.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Iterator
+from datetime import date
+
+from tradingagents.agents.rating import parse_rating
+from tradingagents.agents.tool_markup import invented_tool_calls
+
+OK, WARN, FAIL = "OK", "WARN", "FAIL"
+_ORDER = {FAIL: 0, WARN: 1, OK: 2}
+
+_TRADER, _MANAGER = "Trader", "Portfolio Manager"
+_REPORTS = (("Market Analyst", "market_report"), ("Sentiment Analyst", "sentiment_report"),
+            ("News Analyst", "news_report"), ("Fundamentals Analyst", "fundamentals_report"))
+
+# --- numbers and words ---------------------------------------------------------
+
+_SIGN = r"(?:US|HK|C|A)?[$€£¥₹]"
+# Not a date (12-24, 2026-12-24), and not a share, a multiple, a count or a sum in millions.
+_DIGITS = (r"(?<![\d.,])(?!\d{4}-\d\d-\d\d|(?:0\d|1[0-2])-[0-3]\d\b)(?:\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)"
+           r"(?!\d|[.,]\d|\+|\s?(?:%|x\b|×|[BMKT]\b|bn\b|(?:b|m|tr)illion|thousand|percent|points?\b|pts\b"
+           r"|times\b|dollars\b|shares?\b|units?\b|per\s+(?!share)|-?\s?(?:day|week|month|year|period|session)s?\b))")
+_NUM = rf"{_SIGN}?\s?({_DIGITS})"
+_MONEY = rf"{_SIGN}\s?({_DIGITS})"
+# A price written as money or with cents, so a bare "2" is not taken for one.
+_LEVEL = rf"(?:{_SIGN}\s?(?={_DIGITS})|(?=\d[\d,]*\.\d))({_DIGITS})"
+
+
+def _range(number: str) -> str:
+    return rf"{number}(?:\s?[-–—]\s?{_NUM})?"
+
+
+# What may stand between a name and its number: "RSI at 55", "price (~$100)", "| Price | $100".
+_GAP = (r"[\s:|(=~≈]*(?:(?:is|of|at|near|around|about|approximately|roughly|currently|now|still|sits|"
+        r"stands|remains|reads|negative|positive)\b[\s:|(=~≈]*)*")
+
+_MONTHS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
+# Case matters: "may" is a verb.
+_MONTH = (r"(?-i:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|June?|July?|Aug(?:ust)?|Sept?(?:ember)?|"
+          r"Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\b\.?")
+_DATE = rf"(?:\d{{4}}-\d\d-\d\d|(?:0\d|1[0-2])-[0-3]\d|{_MONTH}\s\d{{1,2}}(?:st|nd|rd|th)?)\b"
+
+_IF = re.compile(r"\b(?:if|when|once|unless|until|whether)\b", re.I)
+_CONDITION = re.compile(rf"{_IF.pattern}|\b(?:should|would|could)\b", re.I)
+_PAST = re.compile(rf"\b(?:was|were|had|hit|reached|peaked|bottomed|earlier|previous(?:ly)?|prior|ago|from|"
+                   rf"rose|fell|climbed|dropped|recovered|precedent|reflected|marked|preceded|drove|{_MONTH})\b", re.I)
+_CLAUSE = re.compile(r"[,;()]|\s[—–-]\s|\bbut\b", re.I)
+
+# --- the names of the indicators in the snapshot -------------------------------
+
+
+def _average(days: str, kind: str, word: str) -> str:
+    period = rf"(?:{days}[\s-]?(?:day|period|d)?|{word}[\s-]day)"
+    return (rf"(?:{period}[\s-]*(?:(?:simple|exponential)\s+)?(?:{kind}|D?MA|moving\s+average|average)(?!\s+(?:true|volume))"
+            rf"|{kind}[\s_-]?\(?{days}\)?)")
+
+
+_INDICATORS = {
+    "close_10_ema": ("10-day EMA", _average("10", "EMA", "ten")),
+    "close_50_sma": ("50-day average", _average("50", "SMA", "fifty")),
+    "close_200_sma": ("200-day average", _average("200", "SMA", "two-hundred")),
+    "boll_ub": ("upper Bollinger band", r"(?:upper\s+Bollinger|Bollinger\s+upper)(?:\s+bands?)?"),
+    "boll_lb": ("lower Bollinger band", r"(?:lower\s+Bollinger|Bollinger\s+lower)(?:\s+bands?)?"),
+    "boll": ("20-day average (Bollinger middle)",
+             rf"(?:mid(?:dle)?\s+Bollinger|Bollinger\s+mid(?:dle|line|band)?)(?:\s+bands?)?|{_average('20', 'SMA', 'twenty')}"),
+    "macdh": ("MACD histogram", r"MACD\s+hist(?:ogram)?"),
+    "macds": ("MACD signal line", r"MACD\s+signal(?:\s+line)?"),
+    "macd": ("MACD", r"MACD(?:\s+line)?(?!\s+(?:hist|signal|line|above|below))"),
+    "rsi": ("RSI", r"RSI(?:\s?\(14(?:-day)?\)|-14)?+"),
+    "atr": ("ATR", r"(?:ATR|average\s+true\s+range)"),
+}
+_BARE = {key: rf"(?:{pattern})(?!\w)" for key, (_label, pattern) in _INDICATORS.items()}
+_NAME = {key: rf"(?<![\w.-]){pattern}" for key, pattern in _BARE.items()}
+_AVERAGES = ("close_10_ema", "close_50_sma", "close_200_sma", "boll")
+_BEFORE = r"(?:the\s+|its\s+|~|approx(?:\.|imately)?\s+)?"
+_QUOTES = {
+    key: (re.compile(rf"(?P<name>{name}){_GAP}(?:{_SIGN})?\s?(?P<sign>[-+]?)(?:{_SIGN})?(?P<n>{_DIGITS})", re.I),
+          re.compile(rf"(?P<sign>)(?P<n>(?<=[$€£¥₹]){_DIGITS}|\b(?=\d[\d,]*\.\d){_DIGITS})\s*\(\s*{_BEFORE}(?P<name>{name})(?:\s+(?:support|resistance|level))*\s*\)", re.I),
+          re.compile(rf"(?P<sign>)(?<=[$€£¥₹])(?P<n>{_DIGITS})\s+(?:daily\s+)?(?P<name>{name})", re.I))
+    for key, name in _NAME.items()
+}
+
+
+def _value(text: str) -> float:
+    return float(text.replace(",", ""))
+
+
+def _within(stated: float, actual: float, percent: float) -> bool:
+    return abs(stated - actual) <= abs(actual) * percent / 100
+
+
+def _same(stated: str, number: float, actual: float, percent: float) -> bool:
+    """Within ``percent``, or ``actual`` rounded to the digits that were written."""
+    decimals = len(stated.partition(".")[2])
+    return _within(number, actual, percent) or abs(number - actual) <= 0.5 * 10 ** -decimals + 1e-9
+
+
+def _show(number: float) -> str:
+    return f"{number:.4g}" if abs(number) < 1 else f"{number:.2f}"
+
+
+def _plain(text: str) -> str:
+    return re.sub(r"[*`]", "", text).replace("\u2212", "-")
+
+
+def _sentences(text: str) -> Iterator[str]:
+    for line in _plain(text).splitlines():
+        yield from (part.strip() for part in re.split(r"(?<=[.!?;])\s+", line) if part.strip())
+
+
+def _clause_before(sentence: str, start: int) -> str:
+    """The words of the match's own clause that stand before it."""
+    left = sentence[:start]
+    ends = [m.end() for m in _CLAUSE.finditer(left)]
+    return left[ends[-1]:] if ends else left
+
+
+def _quote(sentence: str, start: int, end: int, width: int = 160) -> str:
+    """The claim in its sentence, cut to ``width``."""
+    if len(sentence) <= width:
+        return sentence
+    left = max(0, min(start - 40, len(sentence) - width))
+    right = min(len(sentence), max(end, left + width))
+    return ("…" if left else "") + sentence[left:right].strip() + ("…" if right < len(sentence) else "")
+
+
+# --- the checker ---------------------------------------------------------------
+
+
+class _Checker:
+    def __init__(self, state: dict, facts: dict, limits: dict):
+        self.state, self.facts, self.limits = state, facts, limits
+        self.rows: list[dict] = []
+        self._seen: set = set()
+        self.trader = state.get("trader_investment_plan") or ""
+        self.decision = state.get("final_trade_decision") or ""
+        self.rating = state.get("final_rating") or parse_rating(self.decision)
+        ticker = state.get("company_of_interest") or ""
+        company = re.search(r"\b(?:Company|Name): (\w+)", state.get("instrument_context") or "")
+        self.own_names = {n.lower() for n in (ticker, company[1] if company else "") if n}
+        if "closes" in facts:
+            days = list(facts["closes"])
+            self.day, self.close = days[-1], facts["closes"][days[-1]]
+            self.before = (days[-2], facts["closes"][days[-2]]) if len(days) > 1 else None
+            self.close_source = f"{facts['source']}, {self.day} close"
+            self.snapshot_source = f"{facts['source']}, verified snapshot of {(facts.get('live') or {}).get('date', self.day)}"
+
+    def add(self, check: str, status: str, where: str, claim: str, actual: str, source: str, key=None) -> None:
+        """One row; a claim the same agent repeats is listed once."""
+        seen = (check, where, key if key is not None else claim)
+        if seen not in self._seen:
+            self._seen.add(seen)
+            self.rows.append({"check": check, "status": status, "where": where, "claim": claim,
+                              "actual": actual, "source": source})
+
+    def decisions(self) -> Iterator[tuple[str, str]]:
+        for where, text in ((_TRADER, self.trader), (_MANAGER, self.decision)):
+            for sentence in _sentences(text):
+                yield where, sentence
+
+    # 1. ----------------------------------------------------------------------
+
+    def current_price(self) -> None:
+        ticker = re.escape(self.state.get("company_of_interest") or "") or r"(?!)"
+        clear = [re.compile(p, re.I) for p in (
+            rf"\b(?:current|latest|last)\s+(?:(?:market|share|stock|closing)\s+)?(?:price|close)(?:\s+levels?)?(?:\s+was)?{_GAP}{_range(_NUM)}",
+            rf"\b(?:is|are|now|currently)\s+(?:(?:now|currently|still)\s+)?(?:trading|trades|priced|quoted)\s+(?:at|around|near){_GAP}{_range(_NUM)}",
+        )]
+        unclear = [re.compile(p, re.I) for p in (
+            rf"\bcurrent\s+levels?{_GAP}{_range(_LEVEL)}",
+            rf"\b(?:price|stock|shares|{ticker})\s+(?:is\s+)?(?:now|currently)\s+at{_GAP}{_range(_LEVEL)}",
+            rf"\bprice\s+\([~≈]?{_range(_LEVEL)}\)",
+        )]
+        for where, sentence in self.decisions():
+            for patterns, wrong in ((clear, FAIL), (unclear, WARN)):
+                for m in (m for p in patterns for m in p.finditer(sentence)):
+                    if _IF.search(_clause_before(sentence, m.start())):
+                        continue
+                    self._judge_price(where, _quote(sentence, *m.span()), _value(m[1]), _value(m[2]) if m[2] else None,
+                                      wrong if self._is_this_stock(sentence, m) else WARN)
+
+    def _is_this_stock(self, sentence: str, m: re.Match) -> bool:
+        """Whether a price is clearly this stock's: a peer's or a commodity's is not a false one."""
+        before = _clause_before(sentence, m.start())
+        owners = re.findall(r"([\w.&]+)['’]s?\s", before) + re.findall(r"\b[A-Z]{2,5}\b", before)
+        if any(owner.lower() not in self.own_names | {"it", "stock", "company"} for owner in owners):
+            return False
+        if re.match(r"(?:current|latest|last)\b.*(?:price|close)", m[0], re.I) or not sentence[:m.start()].strip():
+            return True
+        words = {word.lower() for word in re.findall(r"\w+", before)}
+        return bool(words & (self.own_names | {"stock", "shares", "price", "it"}))
+
+    def _judge_price(self, where: str, claim: str, low: float, high: float | None, wrong: str) -> None:
+        percent = self.limits["price_pct"]
+
+        def matches(price: float) -> bool:
+            return _within(low, price, percent) if high is None or high < low else (
+                low * (1 - percent / 100) <= price <= high * (1 + percent / 100))
+
+        actual, live = _show(self.close), self.facts.get("live")
+        if matches(self.close):
+            status = OK
+        elif self.before and matches(self.before[1]):
+            status = WARN
+            actual += f"; the claim is the {self.before[0]} close, {_show(self.before[1])}: one day old"
+        elif live and matches(live["price"]):
+            status = WARN
+            actual += f"; the claim is the {live['date']} price of an open session, {_show(live['price'])}: not a close"
+        else:
+            status = wrong
+            for key, value in self.facts["indicators"].items():
+                if high is None and not isinstance(value, str) and key in _AVERAGES and _within(low, value, 0.05):
+                    actual += f"; the claim is the {_INDICATORS[key][0]}, {_show(value)}"
+        self.add("current price", status, where, claim, actual, self.close_source, key=(low, high))
+
+    # 2. ----------------------------------------------------------------------
+
+    def indicators(self) -> None:
+        for where, sentence in self.decisions():
+            for key, patterns in _QUOTES.items():
+                for m in (m for p in patterns for m in p.finditer(sentence)):
+                    self._judge_indicator(where, sentence, key, m)
+
+    def _judge_indicator(self, where: str, sentence: str, key: str, m: re.Match) -> None:
+        before = sentence[:m.start("name")]
+        oscillator = key in ("rsi", "macd", "macds", "macdh")
+        if key == "atr" and re.search(r"(?:\d\s?(?:x|×|times)?|\b(?:one|two|three|half))\s*(?:an?\s+)?$", before, re.I):
+            return      # "2x ATR (~$10)" is a distance
+        if oscillator and re.search(r"\b(?:above|below|over|under|past)\s+(?:an?\s+|the\s+)?$", before, re.I):
+            return      # "stocks above RSI 85" is a rule
+        number = _value(m["n"]) * (-1 if m["sign"] == "-" else 1)
+        label, actual = _INDICATORS[key][0], self.facts["indicators"].get(key, "N/A")
+        claim = _quote(sentence, *m.span())
+        if isinstance(actual, str):
+            self.add("indicator", WARN, where, claim, f"{label}: {actual}", self.snapshot_source, key=(key, number))
+            return
+        right = _same(m["n"], number, actual, self.limits["indicator_pct"])
+        around = sentence[max(0, m.start() - 40):m.end() + 40]
+        if not right and (_PAST.search(around) or _CONDITION.search(_clause_before(sentence, m.start()))):
+            return      # another day's value, or one that may come
+        self.add("indicator", OK if right else WARN, where, claim, f"{label} {_show(actual)}",
+                 self.snapshot_source, key=(key, number))
+
+    # 3, 4. -------------------------------------------------------------------
+
+    def _field(self, name: str) -> float | None:
+        """A level from the Trader's own field, as ``render_trader_proposal`` writes it."""
+        found = re.findall(rf"^\*\*{name}\*\*: (-?\d[\d.]*(?:e[-+]?\d+)?)\s*$", self.trader, re.M | re.I)
+        return float(found[-1]) if found else None
+
+    def _has_fields(self) -> bool:
+        return all(re.search(rf"^\*\*{name}\*\*: ", self.trader, re.M) for name in ("Entry Price", "Stop Loss", "Reasoning"))
+
+    def _levels_in_prose(self, text: str) -> dict[str, list[tuple[float, str]]]:
+        """Entries and stops an agent states in prose; of a range, the end nearer the last close."""
+        patterns = {
+            "entry": [rf"(?<![\w-])entry(?:\s+(?:price|point|level|zone|range)s?)?{_GAP}{_range(_LEVEL)}"],
+            "stop": [rf"\bstop(?:[\s-]?loss)?(?:\s+on\s+(?:[a-z]+\s+){{0,2}}[a-z]+)?(?:\s+(?:set|placed|price|level))?{_GAP}{_range(_LEVEL)}",
+                     rf"{_range(_MONEY)}\s+(?:(?:hard|trailing|protective)\s+)?stop\b"],
+        }
+        found: dict[str, list[tuple[float, str]]] = {"entry": [], "stop": []}
+        for sentence in _sentences(text):
+            for kind, forms in patterns.items():
+                for m in (m for form in forms for m in re.finditer(form, sentence, re.I)):
+                    ends = [_value(n) for n in (m[1], m[2]) if n]
+                    level = min(ends, key=lambda price: abs(price - self.close))
+                    if level not in [known for known, _ in found[kind]]:
+                        found[kind].append((level, _quote(sentence, *m.span())))
+        return found
+
+    def levels(self) -> None:
+        action = re.search(r"^\*\*Action\*\*: (\w+)", self.trader, re.M)
+        proposals = re.findall(r"FINAL TRANSACTION PROPOSAL:\W*(BUY|HOLD|SELL)", self.trader, re.I)
+        trader_buys = (action[1] if action else proposals[-1] if proposals else "").lower() == "buy"
+        buys = self.rating in ("Buy", "Overweight")
+
+        for where, text, buying in ((_TRADER, self.trader, trader_buys or buys), (_MANAGER, self.decision, buys)):
+            if where == _TRADER and self._has_fields():
+                entry, stop = self._field("Entry Price"), self._field("Stop Loss")
+                levels = {kind: [(value, f"{name}: {_show(value)}")] if value is not None else []
+                          for kind, name, value in (("entry", "Entry Price", entry), ("stop", "Stop Loss", stop))}
+                wrong = FAIL
+            else:
+                levels, wrong = self._levels_in_prose(text), WARN
+            for kind, stated in levels.items():
+                limit = self.limits[f"{kind}_pct"]
+                for level, claim in stated:
+                    distance = (level / self.close - 1) * 100
+                    far = abs(distance) > limit
+                    self.add("level distance", WARN if far else OK, where, claim,
+                             f"{_show(self.close)}; the {kind} is {abs(distance):.1f}% {'above' if distance > 0 else 'below'} it"
+                             + (f", the limit is {limit:g}%" if far else ""), self.close_source, key=(kind, level))
+            # In prose, several levels do not say which stop belongs to which entry.
+            if buying and len(levels["entry"]) == len(levels["stop"]) == 1:
+                (entry, _), (stop, _) = levels["entry"][0], levels["stop"][0]
+                self.add("stop side", wrong if stop > entry else OK, where,
+                         f"entry {_show(entry)}, stop {_show(stop)}",
+                         f"a buy's stop belongs below its entry; this one is {'above' if stop > entry else 'not above'} it",
+                         f"{where}'s own levels; rating {self.rating}")
+
+    # 5. ----------------------------------------------------------------------
+
+    def portfolio(self) -> None:
+        if self.state.get("portfolio_context"):
+            return
+        own = r"(?:your|my|our)"
+        holds = r"(?:(?:already|currently)\s+)*(?:holds|owns|contains|includes|has)"
+        clear = re.compile("|".join((
+            rf"\b(?:{own}|current|available|remaining)\s+(?:(?:available|free|current)\s+)*cash(?:\s+(?:balance|position|on\s+hand))?{_GAP}{_MONEY}",
+            rf"{_MONEY}\s+\([^)]*%\s+of\s+(?:(?:{own}|total)\s+)*(?:available\s+)?cash\b",
+            rf"\b{own}\s+(?:(?:existing|current)\s+)?portfolio\s+{holds}\b",
+            # A company has portfolios too: of products, of patents.
+            rf"\b(?:the|existing|current)\s+portfolio\s+{holds}\b[^.;]{{0,40}}\b(?:exposure|positions?|shares|gains?)\b",
+            r"\byou\s+(?:(?:already|currently|now)\s+)*(?:hold|own|have)\s+\d[\d,.]*\s+(?:shares|units|contracts)\b",
+            rf"\b{own}\s+\d[\d,]*\s+shares\b",
+            rf"\b{own}\s+(?:(?:unreali[sz]ed|existing|current|paper|open|total)\s+)*(?:gains?|profits?|loss(?:es)?)\s+(?:is|are|of)\s+{_SIGN}?\d",
+            rf"\b{own}\s+(?:average|avg\.?)\s+(?:cost|entry|purchase|price)\b",
+            rf"\b{own}\s+cost\s+basis\b",
+            r"['\"]cash_balance['\"]",
+        )), re.I)
+        unclear = re.compile(rf"\b{own}\s+(?:existing|current)\s+(?:position|holdings?|stake|shares|exposure)\b"
+                             r"|%\s+of\s+available\s+cash\b", re.I)
+        not_a_claim = re.compile(
+            r"\b(?:if|unless|whether|unknown|assum\w+|any\s+existing|"
+            r"not\s+(?:been\s+)?(?:provided|supplied|given|known|available|stated)|no\s+(?:portfolio|holdings|cash))\b", re.I)
+        for where, sentence in self.decisions():
+            if not_a_claim.search(sentence):
+                continue
+            m = clear.search(sentence)
+            status = FAIL if m else WARN
+            m = m or unclear.search(sentence)
+            if m:
+                self.add("portfolio", status, where, _quote(sentence, *m.span()),
+                         "no portfolio was supplied: cash, holdings and gains are unknown", "the run's inputs")
+
+    # 6. ----------------------------------------------------------------------
+
+    def invented_tools(self) -> None:
+        for agent, markup in invented_tool_calls(self.state).items():
+            self.add("invented tools", FAIL, agent, f"wrote a tool call: {markup}…",
+                     "this agent has no tools, so the results in its text are invented", "the agent's setup")
+
+    # 7. ----------------------------------------------------------------------
+
+    def _date(self, text: str) -> str:
+        """A date as the text gives it, in the latest year that is not after the run."""
+        if re.fullmatch(r"\d{4}-\d\d-\d\d", text):
+            return text
+        if m := re.fullmatch(r"(\d\d)-(\d\d)", text):
+            month, day = int(m[1]), int(m[2])
+        else:
+            m = re.match(r"([A-Za-z]{3})\D*(\d+)", text)
+            month, day = _MONTHS.index(m[1].lower()) + 1, int(m[2])
+        run = self.state["trade_date"]
+        for year in (int(run[:4]), int(run[:4]) - 1):
+            try:
+                found = date(year, month, day).isoformat()
+            except ValueError:
+                return ""
+            if found <= run:
+                return found
+        return ""
+
+    def _references(self, text: str) -> list[tuple[str, float]]:
+        """What the price is said to be above or below, from the start of ``text``: (name, true value)."""
+        head = re.match(r"\s*(?:(?:both|its|their|the|a|an|falling|rising|declining|key)\s+)*", text, re.I)
+        rest = text[head.end():]
+        if m := re.match(r"(?:all|both)?\s*(?:of\s+)?(?:(?:its|the|three|major|key|critical|important|simple|medium-?|long-?|"
+                         r"short-?|term|and)[\s,]+|(?:medium|long|short)-term\s+)*moving\s+averages\b", rest, re.I):
+            if not re.match(r"\s*(?:all|both)\b", text, re.I):
+                return []
+            names = _AVERAGES[1:3] if re.match(r"\s*both\b", text, re.I) or re.search(
+                r"medium|long", m[0], re.I) else _AVERAGES[:3]
+            return self._known(names)
+        found: list[tuple[str, float]] = []
+        while True:
+            dated = re.match(rf"({_DATE})(?:'s)?\s+clos(?:e|ing\s+price)\b|clos(?:e|ing\s+price)\s+(?:of|on|from)\s+({_DATE})", rest, re.I)
+            named = next(((key, m) for key in _AVERAGES if (m := re.match(_BARE[key], rest, re.I))), None)
+            both = re.match(r"(10|50|200)-?(?:day)?\s*(?:,|and|&|/)\s*(?:the\s+)?(?=(?:50|200)\b)", rest, re.I)
+            if dated:
+                day = self._date(dated[1] or dated[2])
+                if day in self.facts["closes"]:
+                    found.append((f"the {day} close", self.facts["closes"][day]))
+                end = dated.end()
+            elif named:
+                found += self._known([named[0]])
+                end = named[1].end()
+            elif both:
+                found += self._known([{"10": "close_10_ema", "50": "close_50_sma", "200": "close_200_sma"}[both[1]]])
+                rest = rest[both.end():]
+                continue
+            else:
+                return found
+            rest = rest[end:]
+            more = re.match(rf"\s*(?:(?:of|at)\s+{_NUM}|\([^)]*\))?\s*(?:,\s*and|,|and|&|/)\s+(?:the\s+|its\s+)?", rest, re.I)
+            if not more:
+                return found
+            rest = rest[more.end():]
+
+    def _known(self, keys) -> list[tuple[str, float]]:
+        values = self.facts["indicators"]
+        return [(f"the {_INDICATORS[k][0]}", values[k]) for k in keys if isinstance(values.get(k), float)]
+
+    def direction(self) -> None:
+        ticker = re.escape(self.state.get("company_of_interest") or "") or r"(?!)"
+        # The words a true statement puts between the price and "above"; anything else is no claim.
+        # The repeats are possessive: tried again digit by digit, a long number would take for ever.
+        link = (r"(?:\s*(?:[,(~]|is|are|sits|stands|remains?|trades|trading|closed|still|now|currently|only|just|well|far|"
+                r"firmly|slightly|significantly|substantially|also|but|and|holding|about|around|roughly|approximately|of|at|"
+                rf"consistently|therefore|decisively|{_SIGN}?[-+]?\d[\d,.]*+|%|percent|dollars?|points?|\)|~))*+\s*")
+        subject = rf"(?:(?P<dated>\b{_DATE})(?:'s)?\s+close|\b(?:price|stock|shares|{ticker}|trading|closed\s+at))"
+        side = r"\b(?P<side>above|below)\b"
+        price_first = re.compile(subject + r"(?P<link>" + link + ")" + side, re.I)
+        again = re.compile(rf"(?:[^.;]{{0,40}}?)\b(?:and|but)\s+(?P<link>{link}){side}", re.I)
+        average_first = re.compile(rf"{side}\s+(?:the\s+|its\s+)?(?:current\s+)?(?:share\s+|stock\s+)?price\b", re.I)
+        texts = [(name, self.state.get(key)) for name, key in _REPORTS]
+        texts += [(_TRADER, self.trader), (_MANAGER, self.decision)]
+
+        for where, text in texts:
+            for line in _plain(text or "").splitlines():
+                start = 0
+                for sentence in re.split(r"(?<=[.!?;])\s+", line):
+                    offset = line.index(sentence, start)
+                    start = offset + len(sentence)
+                    for m in price_first.finditer(sentence):
+                        self._judge_price_side(where, line, offset, sentence, m, again)
+                    for m in average_first.finditer(sentence):
+                        name = self._average_named(line[:offset + m.start()])
+                        if name and not self._not_today(sentence, 0, m.end()):
+                            self._judge_side(where, _quote(sentence, *m.span()), name, m["side"], ("the last close", self.close))
+
+    def _judge_price_side(self, where, line, offset, sentence, m, again) -> None:
+        dated = self._date(m["dated"]) if m["dated"] else None
+        if dated:
+            if dated not in self.facts["closes"]:
+                return
+            price = (f"the {dated} close", self.facts["closes"][dated])
+            if _CONDITION.search(sentence[:m.start()]):
+                return
+        else:
+            if self._not_today(sentence, m.start(), m.end()):
+                return
+            price = ("the last close", self.close)
+            stated = re.search(_LEVEL, m["link"])
+            # Some other day's price, or one that is wrong: rule 1 judges it.
+            if stated and not _within(_value(stated[1]), self.close, self.limits["price_pct"]):
+                return
+        while m:
+            rest = sentence[m.end():]
+            references = self._references(rest)
+            if not references and re.match(r"\s*(?:$|[;|)%,.]|it\b|this\b|MA\b|at\s)", rest):
+                name = self._average_named(line[:offset + m.start()])
+                references = [name] if name else []
+                if re.search(rf"\bactually\b.{{0,10}}\b{'below' if m['side'].lower() == 'above' else 'above'}\b", line, re.I):
+                    references = []     # it corrects itself
+            for reference in references:
+                self._judge_side(where, _quote(sentence, *m.span()), price, m["side"], reference)
+            m = again.match(sentence, m.end()) if references else None
+
+    def _not_today(self, sentence: str, start: int, end: int) -> bool:
+        """Whether the words before a claim make it a condition, a plan or another day's."""
+        before, after = sentence[:start], sentence[end:end + 60]
+        return bool(_CONDITION.search(before)
+                    or re.search(r"\b(?:was|were|had|since|wait|add|needs?|must|any|stop|entry|target)\b", before, re.I)
+                    or re.search(rf"\b(?:since|until|in|by|on)\s+(?:early\s+|late\s+|mid-)?{_MONTH}|\b(?:since|on)\s+\d\d-\d\d", after, re.I))
+
+    def _average_named(self, before: str) -> tuple[str, float] | None:
+        """The one average named earlier on the line, unless the line is about another day or name."""
+        keys = [key for key in _AVERAGES if re.search(_NAME[key], before, re.I)]
+        if len(keys) != 1 or re.search(r"\b(?:upper|lower|VWMA|volume[\s-]weighted)\b", before, re.I):
+            return None
+        if any(self._date(d) != self.day for d in re.findall(_DATE, before, re.I)):
+            return None
+        return next(iter(self._known(keys)), None)
+
+    def _judge_side(self, where, claim, one, side, other) -> None:
+        (name, value), (other_name, other_value) = one, other
+        true = "above" if value > other_value else "below" if value < other_value else "equal to"
+        # Prices too near to tell apart at the digits shown are not called wrong.
+        right = side.lower() == true or _show(value) == _show(other_value)
+        source = self.snapshot_source if "average" in name + other_name or "EMA" in name + other_name else self.facts["source"]
+        self.add("direction", OK if right else WARN, where, claim,
+                 f"{name} {_show(value)} is {true} {other_name} {_show(other_value)}", source,
+                 key=(name, other_name, side.lower()))
+
+    # 8. ----------------------------------------------------------------------
+
+    def trader_levels(self) -> None:
+        if not self._has_fields():
+            return
+        reasoning = _plain(self.trader.partition("**Reasoning**:")[2].rpartition("**Entry Price**:")[0])
+        # "the stop at the 2x ATR level (~124.6)": the words between may count, but not name another level.
+        filler = (r"(?:(?!\b(?:above|over|target|support|resistance|entry|stop|low|high|SMA|EMA|average)\b)"
+                  r"(?:[^\d.;$€£¥₹]|\d+(?:\.\d+)?(?:x|%|-day)))")
+        for kind, name in (("entry", "Entry Price"), ("stop", "Stop Loss")):
+            field = self._field(name)
+            if field is None:
+                continue
+            word = r"(?<![\w-])entry" if kind == "entry" else r"\bstop(?:[\s-]?loss)?"
+            stated = [(_value(m[1]), _quote(sentence, *m.span())) for sentence in _sentences(reasoning)
+                      for m in re.finditer(rf"{word}\b{filler}{{0,40}}?{_LEVEL}|{word}\b{_GAP}{_NUM}", sentence, re.I) if m[1]]
+            stated += [(_value(m[1]), _quote(sentence, *m.span())) for sentence in _sentences(reasoning)
+                       for m in re.finditer(rf"{word}\b{filler}{{0,40}}?\([~≈]?{_NUM}\)", sentence, re.I)]
+            if not stated:
+                continue
+            percent = self.limits["same_level_pct"]
+            right = next((s for s in stated if _within(s[0], field, percent)), None)
+            level, claim = right or stated[0]
+            self.add("trader levels", OK if right else WARN, _TRADER, claim,
+                     f"its {name} field is {_show(field)}; its reasoning says {_show(level)}", f"the Trader's {name} field")
+
+
+def check_facts(state: dict, facts: dict | None, limits: dict | None) -> list[dict]:
+    """Every claim that was checked, the failed ones first.
+
+    A row holds ``check``, ``status`` (OK, WARN or FAIL), ``where`` (the agent), ``claim``,
+    ``actual`` and ``source``. ``facts`` comes from ``load_price_facts``. Without ``limits``
+    only invented tool calls are looked for.
+    """
+    checker = _Checker(state, facts or {}, limits or {})
+    checker.invented_tools()
+    if limits:
+        checker.portfolio()
+        if "closes" in checker.facts:
+            checker.current_price()
+            checker.indicators()
+            checker.levels()
+            checker.direction()
+            checker.trader_levels()
+        else:
+            checker.add("prices", WARN, "Fact check", "prices, indicators, levels and directions were not checked",
+                        checker.facts.get("problem", "no prices"), "the run's price source")
+    return sorted(checker.rows, key=lambda row: _ORDER[row["status"]])
+
+
+def failure_reason(rows: list[dict]) -> str:
+    """Why the rating does not stand, or "" when no check failed."""
+    failed = [f"{r['where']}, {r['check']}: \"{r['claim']}\" (actual: {r['actual']}; source: {r['source']})"
+              for r in rows if r["status"] == FAIL]
+    if len(failed) > 1:
+        numbered = "; ".join(f"({i}) {text}" for i, text in enumerate(failed, 1))
+        return f"The fact check failed on {len(failed)} claims. {numbered}"
+    return f"The fact check failed. {failed[0]}" if failed else ""

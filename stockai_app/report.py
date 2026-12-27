@@ -2,11 +2,13 @@
 
 import io
 import re
+from collections import Counter
 
 from docx import Document
 from docx.enum.text import WD_ALIGN_PARAGRAPH
-from docx.shared import RGBColor
+from docx.shared import Inches, Pt, RGBColor
 
+from tradingagents.agents.fact_check import FAIL, OK, WARN
 from tradingagents.agents.tool_markup import agents_that_invented_tools
 from tradingagents.reporting import analyst_names, price_data_text, price_dates_text
 
@@ -74,6 +76,24 @@ def decision_text(run: Run) -> str:
 def has_tool_markup(final_state: dict) -> bool:
     """True if an agent that has no tools wrote tool-call markup: the results in it were invented."""
     return bool(agents_that_invented_tools(final_state))
+
+
+FACT_COLUMNS = ("Result", "Check", "Agent", "Claim", "True value", "Source")
+_FACT_WIDTHS = (0.5, 0.7, 0.75, 2.1, 1.15, 0.8)      # inches; they fill the page
+
+
+def fact_rows(run: Run) -> list[tuple[str, ...]]:
+    """The claims the fact checker compared, the failed ones first, in the order of FACT_COLUMNS."""
+    return [tuple(row[key] for key in ("status", "check", "where", "claim", "actual", "source"))
+            for row in run.final_state.get("fact_check") or []]
+
+
+def fact_summary(run: Run) -> str:
+    """How many claims failed, were doubtful and were right; or that there were none."""
+    if run.final_state.get("fact_check") is None:
+        return "No fact check is recorded for this run."
+    count = Counter(row[0] for row in fact_rows(run))
+    return ", ".join(f"{count[s]} {s}" for s in (FAIL, WARN, OK)) if count else "No claim that can be checked was found."
 
 
 def portfolio_text(request) -> str:
@@ -189,6 +209,18 @@ def build_word_doc(run: Run) -> bytes:
     notes = (run.final_state.get("review_reason"), (run.final_state.get("price_check") or {}).get("note"))
     for note in filter(None, notes):
         doc.add_paragraph(_NOT_XML.sub("", note)).alignment = WD_ALIGN_PARAGRAPH.CENTER
+
+    doc.add_heading("Fact Check", level=1)
+    doc.add_paragraph(fact_summary(run))
+    if facts := fact_rows(run):
+        table = _add_table(doc, [list(FACT_COLUMNS)] + [[_NOT_XML.sub("", cell) for cell in row] for row in facts])
+        table.autofit = False
+        for i, row in enumerate(table.rows):
+            for cell, width in zip(row.cells, _FACT_WIDTHS, strict=True):
+                cell.width = Inches(width)
+                for text in cell.paragraphs[0].runs:
+                    text.font.size = Pt(8)
+                    text.bold = text.bold or i == 0
 
     doc.add_heading("Run Settings", level=1)
     _add_table(doc, [[name, _NOT_XML.sub("", value)] for name, value in settings_rows(run)])

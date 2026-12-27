@@ -2,7 +2,7 @@
 
 Such an agent has no tool to run, so any result in its text is invented. Its prompt
 tells it so (#1130); this catches the answer that ignores it. The step is taken once
-more, and if the markup is still there the run ends in REVIEW (see ``review_reason``).
+more, and if the markup is still there the run ends in REVIEW (see ``fact_check``).
 """
 
 import logging
@@ -30,16 +30,25 @@ _TEXT_OF = {
 }
 
 
-def _count(state: dict, agent: str) -> int:
+def _markup(state: dict, agent: str) -> list[str]:
     value = state
     for key in _TEXT_OF[agent]:
         value = (value or {}).get(key)
-    return len(_MARKUP.findall(value)) if isinstance(value, str) else 0
+    return [m[0] for m in _MARKUP.finditer(value)] if isinstance(value, str) else []
+
+
+def _count(state: dict, agent: str) -> int:
+    return len(_markup(state, agent))
+
+
+def invented_tool_calls(state: dict) -> dict[str, str]:
+    """The agents without tools whose text in ``state`` holds tool-call markup, and the first of it."""
+    return {agent: found[0] for agent in _TEXT_OF if (found := _markup(state, agent))}
 
 
 def agents_that_invented_tools(state: dict) -> list[str]:
     """The agents without tools whose text in ``state`` holds tool-call markup."""
-    return [agent for agent in _TEXT_OF if _count(state, agent)]
+    return list(invented_tool_calls(state))
 
 
 def retry_invented_tools(agent: str, node: Callable[[dict], dict]) -> Callable[[dict], dict]:
@@ -57,12 +66,3 @@ def retry_invented_tools(agent: str, node: Callable[[dict], dict]) -> Callable[[
         return result
 
     return step
-
-
-def review_reason(state: dict) -> str:
-    """Why the finished ``state`` cannot carry a rating, or "" when no agent invented a tool call."""
-    agents = agents_that_invented_tools(state)
-    if not agents:
-        return ""
-    return (f"{', '.join(agents)} wrote tool calls without having any tools, and did so again when "
-            "asked once more. The results in that text are invented, so the decision built on it is not a rating.")

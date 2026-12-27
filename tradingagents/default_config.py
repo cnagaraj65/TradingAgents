@@ -153,6 +153,9 @@ def build_default_config() -> dict:
         # Whether the Sentiment Analyst reads Reddit. Off makes no request, and the
         # report says Reddit was unavailable.
         "reddit_enabled": True,
+        # The fact checker's limits, in percent (see agents/fact_check.py). None checks
+        # only for invented tool calls; stockai_config.py sets them.
+        "fact_check": None,
         # Data vendor configuration
         # Category-level configuration (default for all tools in category).
         # The configured value is the exact vendor chain — requests are NOT silently

@@ -437,3 +437,46 @@ def test_the_word_report_keeps_its_formatting_and_survives_control_characters(ap
     bullet = next(p for p in document.paragraphs if p.style.name == "List Bullet")
     assert bullet.text == "Up since May" and [r.text for r in bullet.runs if r.bold] == ["Up"]
     assert [c.text for c in document.tables[1].rows[1].cells] == ["Support", "100"]
+
+
+FACTS = [
+    {"check": "current price", "status": "FAIL", "where": "Trader", "claim": "trading at $87.09, not $90 | <b>",
+     "actual": "134.60", "source": "Polygon (Massive), 2026-04-15 close"},
+    {"check": "indicator", "status": "WARN", "where": "Portfolio Manager", "claim": "RSI at 44.37",
+     "actual": "RSI 81.88", "source": "Polygon (Massive), verified snapshot of 2026-04-15"},
+    {"check": "indicator", "status": "OK", "where": "Trader", "claim": "ATR of 6.02", "actual": "ATR 6.02",
+     "source": "Polygon (Massive), verified snapshot of 2026-04-15"},
+]
+
+
+def test_the_fact_check_is_on_screen_and_in_word(app):
+    at, _ = app((final_state(fact_check=FACTS, original_rating="Overweight", final_rating="REVIEW",
+                             review_reason='Trader: "trading at $87.09" (actual: $134.60)'), "REVIEW"))
+    run_analysis(at)
+
+    assert "Final Decision: REVIEW" in box(at)[0]
+    section = next(e for e in at.expander if "Fact Check" in e.label)
+    assert "1 FAIL, 1 WARN, 1 OK" in section.label and section.proto.expanded
+    shown = section.table[0].value
+    assert list(shown.columns) == ["Result", "Check", "Agent", "Claim", "True value", "Source"]
+    assert list(shown["Result"]) == ["FAIL", "WARN", "OK"]
+    # Two dollar signs would be drawn as a formula.
+    assert r"\$87.09, not \$90" in shown["Claim"].iloc[0]
+    assert any(r"\$87.09" in w.value for w in at.warning)
+
+    document = word(at)
+    table = next(t for t in document.tables if t.rows[0].cells[0].text == "Result")
+    assert [c.text for c in table.rows[1].cells] == [
+        "FAIL", "current price", "Trader", "trading at $87.09, not $90 | <b>", "134.60",
+        "Polygon (Massive), 2026-04-15 close"]
+    assert len(table.rows) == 4
+
+
+@pytest.mark.parametrize("state, says", [
+    ({"fact_check": []}, "No claim that can be checked was found."),
+    ({}, "No fact check is recorded for this run."),
+])
+def test_a_run_without_checked_claims_says_so(app, state, says):
+    at, _ = app((final_state(**state), "Buy"))
+    run_analysis(at)
+    assert says in text_of(at) and says in word_text(word(at))

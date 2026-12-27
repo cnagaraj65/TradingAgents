@@ -4,8 +4,10 @@ The page only starts runs and draws them. The work is done in stockai_app, on a
 thread that never touches Streamlit.
 """
 
+import re
 from datetime import date
 
+import pandas as pd
 import streamlit as st
 
 from stockai_app import models, report, runner
@@ -187,6 +189,11 @@ def follow_active_run() -> None:
                 "You can start one here when it finishes.")
 
 
+def literal(text: str) -> str:
+    """Text as it is: Streamlit would draw what stands between two dollar signs as a formula."""
+    return re.sub(r"([\\$*_`~\[\]<>|])", r"\\\1", text)
+
+
 def show_result(run: runner.Run) -> None:
     if report.has_tool_markup(run.final_state):
         st.error(report.INVENTED_TOOLS_WARNING)
@@ -197,9 +204,16 @@ def show_result(run: runner.Run) -> None:
     )
 
     if reason := run.final_state.get("review_reason"):
-        st.warning(reason)
+        st.warning(literal(reason))
     if dates := report.price_dates_text(run.final_state):
         (st.warning if run.final_state["price_check"]["close_pending"] else st.info)(dates)
+
+    facts = report.fact_rows(run)
+    with st.expander(f"🔎 Fact Check: {report.fact_summary(run)}", expanded=any(row[0] != "OK" for row in facts)):
+        if facts:
+            st.table(pd.DataFrame([[literal(cell) for cell in row] for row in facts], columns=report.FACT_COLUMNS))
+        else:
+            st.caption(report.fact_summary(run))
 
     for title, text in report.analyst_reports(run):
         with st.expander(title, expanded=True):
