@@ -7,7 +7,8 @@ from docx import Document
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.shared import RGBColor
 
-from tradingagents.reporting import analyst_names, price_data_text
+from tradingagents.agents.tool_markup import agents_that_invented_tools
+from tradingagents.reporting import analyst_names, price_data_text, price_dates_text
 
 from .runner import Run
 
@@ -28,9 +29,6 @@ _RATING_COLORS = {
     "Buy": "047857", "Overweight": "0E7490", "Hold": "A16207",
     "Underweight": "C2410C", "Sell": "B91C1C",
 }
-_TOOL_MARKUP = re.compile(
-    r"<\s*/?\s*(?:\w+:)?(?:tool_call|tool_response|function_calls|invoke)\b", re.I
-)
 # Characters a .docx file cannot hold.
 _NOT_XML = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
 
@@ -75,10 +73,7 @@ def decision_text(run: Run) -> str:
 
 def has_tool_markup(final_state: dict) -> bool:
     """True if an agent that has no tools wrote tool-call markup: the results in it were invented."""
-    texts = [final_state.get(key) for key in ("investment_plan", "trader_investment_plan", "final_trade_decision")]
-    for key in ("investment_debate_state", "risk_debate_state"):
-        texts.extend((final_state.get(key) or {}).values())
-    return any(isinstance(text, str) and _TOOL_MARKUP.search(text) for text in texts)
+    return bool(agents_that_invented_tools(final_state))
 
 
 def portfolio_text(request) -> str:
@@ -107,9 +102,10 @@ def settings_rows(run: Run) -> list[tuple[str, str]]:
         ("Memory log", run.final_state.get("memory_note")),
         ("Portfolio", portfolio_text(run.request)),
         ("Analysis date", run.request.trade_date),
+        ("Price date", price_dates_text(run.final_state)),
         ("Run time", f"{run.started_at:%Y-%m-%d %H:%M:%S}, took {minutes} min {seconds} s{resumed}"),
     ]
-    optional = ("Price data served", "Memory log")
+    optional = ("Price data served", "Memory log", "Price date")
     return [(name, value or "not recorded") for name, value in rows if value or name not in optional]
 
 
@@ -183,11 +179,16 @@ def build_word_doc(run: Run) -> bytes:
         warning_run.bold = True
         warning_run.font.color.rgb = RGBColor.from_string("B91C1C")
 
-    meta = doc.add_paragraph(f"Analysis Date: {run.request.trade_date}    |    Signal: ")
+    price_date = (run.final_state.get("price_check") or {}).get("price_date") or "none"
+    meta = doc.add_paragraph(f"Run Date: {run.request.trade_date}    |    Price Date: {price_date}    |    Signal: ")
     signal_run = meta.add_run(run.rating)
     signal_run.bold = True
     signal_run.font.color.rgb = RGBColor.from_string(_RATING_COLORS.get(run.rating, "475569"))
     meta.alignment = WD_ALIGN_PARAGRAPH.CENTER
+
+    notes = (run.final_state.get("review_reason"), (run.final_state.get("price_check") or {}).get("note"))
+    for note in filter(None, notes):
+        doc.add_paragraph(_NOT_XML.sub("", note)).alignment = WD_ALIGN_PARAGRAPH.CENTER
 
     doc.add_heading("Run Settings", level=1)
     _add_table(doc, [[name, _NOT_XML.sub("", value)] for name, value in settings_rows(run)])

@@ -29,6 +29,15 @@ def price_data_text(final_state: dict) -> str | None:
     ) or "no source recorded"
 
 
+def price_dates_text(final_state: dict) -> str | None:
+    """The run date and the price date, and why they differ; None for a state that does not record them."""
+    check = final_state.get("price_check")
+    if not check:
+        return None
+    dates = f"Run date {check['run_date']}, price date {check['price_date'] or 'none'}."
+    return " ".join(part for part in (dates, check["note"]) if part)
+
+
 def _header(ticker: str, final_state: dict, settings: dict | None) -> str:
     """The report's title and what produced it: analysis date, version, models, analysts, vendors."""
     lines = [f"# Trading Analysis Report: {ticker}", ""]
@@ -36,6 +45,10 @@ def _header(ticker: str, final_state: dict, settings: dict | None) -> str:
         lines.append(f"- Analysis date: {final_state['trade_date']}")
     if final_state.get("final_trade_decision"):
         lines.append(f"- Rating: {run_rating(final_state)}")
+    if final_state.get("review_reason"):
+        lines.append(f"- Review: {final_state['review_reason']}")
+    if dates := price_dates_text(final_state):
+        lines.append(f"- {dates}")
     lines.append(f"- Generated: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
     if settings:
         s = settings.get

@@ -8,17 +8,22 @@ from pathlib import Path
 from typing import Any
 
 import tradingagents
-from tradingagents.agents.context import build_instrument_context, resolve_instrument_identity
-from tradingagents.agents.rating import run_rating
+from tradingagents.agents.context import (
+    build_instrument_context,
+    get_instrument_context_from_state,
+    resolve_instrument_identity,
+)
+from tradingagents.agents.rating import RATING_REVIEW, run_rating
 from tradingagents.dataflows.config import run_config, run_config_context, set_config
 from tradingagents.dataflows.date_window import get_current_date, is_historical
+from tradingagents.dataflows.price_check import check_prices
 from tradingagents.dataflows.prices import PriceRun, enter_price_run, price_run
 from tradingagents.dataflows.symbols import safe_ticker_component
 from tradingagents.default_config import DEFAULT_CONFIG
 from tradingagents.llm_clients import create_tier_client, tier_provider
 from tradingagents.memory import TradingMemoryLog, settlement
 from tradingagents.memory.reflection import Reflector
-from tradingagents.reporting import write_report_tree
+from tradingagents.reporting import price_dates_text, write_report_tree
 
 from .checkpointer import (
     checkpoint_step,
@@ -116,7 +121,8 @@ class TradingAgentsGraph:
         self.selected_analysts = tuple(selected_analysts)
 
         # Set up the graph: keep the workflow for recompilation with a checkpointer.
-        self.workflow = self.graph_setup.setup_graph(selected_analysts, memory_node=self._memory_step)
+        self.workflow = self.graph_setup.setup_graph(
+            selected_analysts, memory_node=self._memory_step, price_node=self._price_step)
         self.graph = self.workflow.compile()
         self._checkpointer_ctx = None
         self._resuming = False
@@ -165,9 +171,11 @@ class TradingAgentsGraph:
             f"portfolio={portfolio.fingerprint() if portfolio is not None else 'none'}",
             # The layout itself: a checkpoint saved when analysts ran one after
             # another has pending nodes this graph no longer has, and one saved
-            # before the Memory Log step would resume without the lessons.
+            # before the Memory Log step would resume without the lessons, one saved
+            # before the Price Check step without a price date.
             "analysts=parallel",
             "memory=parallel",
+            "prices=checked",
             f"settings={digest}",
         ])
 
@@ -325,6 +333,30 @@ class TradingAgentsGraph:
             portfolio_context=portfolio.render(company_name) if portfolio is not None else "",
         )
 
+    def _price_step(self, state):
+        """The graph's Price Check step, before every agent: which close the prices are as
+        of, and whether there are any. It reads the run's own price source.
+
+        Without usable prices the run ends here in REVIEW and no model is asked.
+        """
+        symbol = state["company_of_interest"]
+        check = check_prices(symbol, state["trade_date"])
+        level = logging.WARNING if check["problem"] or check["close_pending"] else logging.INFO
+        logger.log(level, "%s: %s", symbol, price_dates_text({"price_check": check}))
+        if check["problem"]:
+            reason = f"No usable price data, so no rating and no debate: {check['problem']}"
+            return {
+                "price_check": check, "final_rating": RATING_REVIEW, "review_reason": reason,
+                "final_trade_decision": f"**Rating**: {RATING_REVIEW}\n\n{reason}",
+                "investment_plan": "", "trader_investment_plan": "",
+            }
+        update = {"price_check": check}
+        if check["new_listing"]:
+            update["instrument_context"] = (
+                f"Trading history starts {check['first_bar']} ({check['bars']} bars). "
+                f"Long averages are not available.\n{get_instrument_context_from_state(state)}")
+        return update
+
     def _memory_step(self, state):
         """The graph's Memory Log step, alongside the analysts (#1428): settle every
         ticker's due decisions (#1445), then return the lessons known by the
@@ -379,6 +411,12 @@ class TradingAgentsGraph:
         """Record a finished run: its state log, and its decision in the memory log
         for reflection on the next same-ticker run. propagate() and the CLI both end here."""
         self._log_state(trade_date, final_state)
+        if (final_state.get("price_check") or {}).get("problem"):
+            # The log takes one entry per ticker and date, and this is not a decision:
+            # recorded, it would keep out the one a later run makes.
+            logger.warning("%s on %s had no usable prices; nothing added to the memory log",
+                           company_name, trade_date)
+            return
         decision = final_state.get("final_trade_decision")
         if not decision:
             logger.warning("No final decision for %s on %s; nothing added to the memory log",
@@ -487,6 +525,8 @@ class TradingAgentsGraph:
             "investment_plan": final_state["investment_plan"],
             "final_trade_decision": final_state["final_trade_decision"],
             "final_rating": run_rating(final_state),
+            "review_reason": final_state.get("review_reason", ""),
+            "price_check": final_state.get("price_check", {}),
             "run_settings": self.run_settings(),
             # Who served the prices; the settings only name who was allowed to.
             "price_data": final_state.get("price_data", {}),

@@ -21,7 +21,9 @@ from tradingagents.agents import (
     create_trader,
 )
 from tradingagents.agents.analysts.turn import WRAP_UP
+from tradingagents.agents.rating import RATING_REVIEW
 from tradingagents.agents.state import AgentState
+from tradingagents.agents.tool_markup import retry_invented_tools, review_reason
 
 from .analyst_execution import build_analyst_execution_plan
 from .conditional_logic import ConditionalLogic
@@ -50,6 +52,20 @@ def _tools_or_done(state) -> str:
     return "tools" if state["messages"][-1].tool_calls else END
 
 
+def _decide(node):
+    """The Portfolio Manager's step, whose rating does not stand on invented tool results."""
+    def step(state) -> dict:
+        result = node(state)
+        reason = review_reason({**state, **result})
+        if not reason:
+            return result
+        return {**result, "final_rating": RATING_REVIEW, "review_reason": reason,
+                "final_trade_decision": f"**Rating**: {RATING_REVIEW}\n\n{reason}\n\n---\n\n"
+                                        "The Portfolio Manager's text, which is not a rating to act on:\n\n"
+                                        f"{result['final_trade_decision']}"}
+    return step
+
+
 def _analyst_graph(spec, agent, max_tool_rounds: int):
     """One analyst as a graph of its own: the model and its tools, on a private message history.
 
@@ -61,7 +77,7 @@ def _analyst_graph(spec, agent, max_tool_rounds: int):
     """
     output = TypedDict(f"{spec.key.capitalize()}Report", {spec.report_key: str})
     graph = StateGraph(AgentState, output_schema=output)
-    graph.add_node("agent", agent)
+    graph.add_node("agent", agent if spec.tools else retry_invented_tools(spec.agent_node, agent))
     graph.add_edge(START, "agent")
     if not spec.tools:
         graph.add_edge("agent", END)
@@ -107,7 +123,8 @@ class GraphSetup:
         self.max_tool_rounds = max_tool_rounds
 
     def setup_graph(
-        self, selected_analysts=("market", "social", "news", "fundamentals"), memory_node=None
+        self, selected_analysts=("market", "social", "news", "fundamentals"), memory_node=None,
+        price_node=None,
     ):
         """Set up and compile the agent workflow graph.
 
@@ -119,6 +136,8 @@ class GraphSetup:
                 - "fundamentals": Fundamentals analyst
             memory_node: Node that settles past decisions and returns the run's
                 ``past_context``. It runs alongside the analysts.
+            price_node: Node that checks the run's prices before anything else. The
+                run ends there when it sets a ``final_rating``.
         """
         plan = build_analyst_execution_plan(selected_analysts)
 
@@ -145,14 +164,15 @@ class GraphSetup:
             workflow.add_node(spec.agent_node,
                               _analyst_graph(spec, analyst_factories[spec.key](), self.max_tool_rounds))
 
-        workflow.add_node("Bull Researcher", bull_researcher_node)
-        workflow.add_node("Bear Researcher", bear_researcher_node)
-        workflow.add_node("Research Manager", research_manager_node)
-        workflow.add_node("Trader", trader_node)
-        workflow.add_node("Aggressive Analyst", aggressive_analyst)
-        workflow.add_node("Neutral Analyst", neutral_analyst)
-        workflow.add_node("Conservative Analyst", conservative_analyst)
-        workflow.add_node("Portfolio Manager", portfolio_manager_node)
+        workflow.add_node("Bull Researcher", retry_invented_tools("Bull Researcher", bull_researcher_node))
+        workflow.add_node("Bear Researcher", retry_invented_tools("Bear Researcher", bear_researcher_node))
+        workflow.add_node("Research Manager", retry_invented_tools("Research Manager", research_manager_node))
+        workflow.add_node("Trader", retry_invented_tools("Trader", trader_node))
+        workflow.add_node("Aggressive Analyst", retry_invented_tools("Aggressive Analyst", aggressive_analyst))
+        workflow.add_node("Neutral Analyst", retry_invented_tools("Neutral Analyst", neutral_analyst))
+        workflow.add_node("Conservative Analyst", retry_invented_tools("Conservative Analyst", conservative_analyst))
+        workflow.add_node("Portfolio Manager",
+                          _decide(retry_invented_tools("Portfolio Manager", portfolio_manager_node)))
 
         # The analysts work at the same time; the research debate starts once
         # every one of them has filed its report. The memory log settles past
@@ -161,8 +181,17 @@ class GraphSetup:
         if memory_node is not None:
             workflow.add_node("Memory Log", memory_node)
             first_steps.append("Memory Log")
-        for node in first_steps:
-            workflow.add_edge(START, node)
+        if price_node is None:
+            for node in first_steps:
+                workflow.add_edge(START, node)
+        else:
+            workflow.add_node("Price Check", price_node)
+            workflow.add_edge(START, "Price Check")
+            workflow.add_conditional_edges(
+                "Price Check",
+                lambda state: END if state.get("final_rating") else first_steps,
+                [*first_steps, END],
+            )
         workflow.add_edge(first_steps, "Bull Researcher")
 
         # Both research-debate edges share the complete DEBATE_PATH_MAP (#1088).

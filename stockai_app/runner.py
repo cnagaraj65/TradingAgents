@@ -27,6 +27,7 @@ logger = logging.getLogger(__name__)
 
 # The graph's steps in the order they work; those in one group work together.
 _STAGES = (
+    ("Price Check",),
     (*(spec.agent_node for spec in ANALYST_NODE_SPECS.values()), "Memory Log"),
     ("Bull Researcher",), ("Bear Researcher",), ("Research Manager",), ("Trader",),
     ("Aggressive Analyst",), ("Conservative Analyst",), ("Neutral Analyst",), ("Portfolio Manager",),

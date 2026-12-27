@@ -219,7 +219,8 @@ def cached_ohlcv(
     there is none; it is cached per symbol and ``source``, so two vendors never
     share a file. On subsequent calls the cache is reused. Rows after as_of_date
     are filtered out so backtests never see future prices. ``attrs`` on the
-    result says whether its last bar was final when downloaded.
+    result says whether its last bar was final when downloaded, and the date the
+    download was asked to start from.
 
     ``fill_gaps`` carries prices forward over gaps so indicators compute on a
     continuous series. Pass ``False`` to read the values as the vendor reported
@@ -298,6 +299,7 @@ def cached_ohlcv(
     # feeding year-old prices into indicators (#1021).
     _assert_ohlcv_not_stale(data, as_of_date, symbol, canonical)
 
+    data.attrs["read_from"] = start_str
     if not data.empty:
         # ``written`` is naive local time; a naive Timestamp.timestamp() would read it as UTC.
         downloaded_at = pd.Timestamp(written.to_pydatetime().timestamp(), unit="s", tz="UTC")

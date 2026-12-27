@@ -13,7 +13,7 @@ from importlib.resources import files
 from markdown_it import MarkdownIt
 
 from tradingagents.agents.rating import run_rating
-from tradingagents.reporting import analyst_names, price_data_text
+from tradingagents.reporting import analyst_names, price_data_text, price_dates_text
 
 # Ratings by direction, so the page can show which way the call leans.
 _TONE = {"Buy": "up", "Overweight": "up", "Hold": "level", "Underweight": "down", "Sell": "down"}
@@ -223,7 +223,12 @@ def _group(name: str, values_html: str) -> str:
 
 def _run_details(final_state: dict, settings: dict | None) -> list[tuple[str, str]]:
     """The run details as (label, value HTML); every value from the run is escaped."""
-    details = [("Generated", escape(datetime.now().strftime("%Y-%m-%d %H:%M")))]
+    details = []
+    if final_state.get("review_reason"):
+        details.append(("Review", escape(final_state["review_reason"])))
+    if dates := price_dates_text(final_state):
+        details.append(("Dates", escape(dates)))
+    details.append(("Generated", escape(datetime.now().strftime("%Y-%m-%d %H:%M"))))
     if settings:
         s = settings.get
         for tier in ("deep", "quick"):
@@ -258,7 +263,7 @@ def render_report(ticker: str, final_state: dict, settings: dict | None, parts) 
     if rating:
         title += f' <span class="rating {tone}">{escape(rating)}</span>'
     details = "".join(
-        f'<div class="{"note" if label == "Memory log" else "detail"}">'
+        f'<div class="{"note" if label in ("Memory log", "Review") else "detail"}">'
         f"<dt>{escape(label)}</dt><dd>{value}</dd></div>"
         for label, value in _run_details(final_state, settings)
     )

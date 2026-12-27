@@ -16,6 +16,7 @@ import pandas as pd
 from stockstats import wrap
 
 from tradingagents.dataflows.errors import NoMarketDataError
+from tradingagents.dataflows.history import is_cut, too_few_bars
 from tradingagents.dataflows.prices import load_ohlcv, source_lines
 from tradingagents.dataflows.symbols import normalize_symbol
 from tradingagents.dataflows.vendors.yahoo.common import price_text, volume_text
@@ -79,7 +80,11 @@ def build_verified_market_snapshot(
 
     selected = tuple(indicators or DEFAULT_SNAPSHOT_INDICATORS)
     indicator_values: dict[str, str] = {}
+    cut = is_cut(df)
     for name in selected:
+        if short := too_few_bars(name, len(df), cut):
+            indicator_values[name] = short
+            continue
         try:
             stock_df[name]  # triggers stockstats calculation
             indicator_values[name] = _fmt(stock_df.iloc[-1][name])

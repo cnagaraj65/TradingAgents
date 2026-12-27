@@ -196,6 +196,11 @@ def show_result(run: runner.Run) -> None:
         unsafe_allow_html=True,
     )
 
+    if reason := run.final_state.get("review_reason"):
+        st.warning(reason)
+    if dates := report.price_dates_text(run.final_state):
+        (st.warning if run.final_state["price_check"]["close_pending"] else st.info)(dates)
+
     for title, text in report.analyst_reports(run):
         with st.expander(title, expanded=True):
             st.markdown(text)

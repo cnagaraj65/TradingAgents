@@ -8,6 +8,7 @@ from dateutil.relativedelta import relativedelta
 from stockstats import wrap
 
 from tradingagents.dataflows.errors import NoMarketDataError, VendorError
+from tradingagents.dataflows.history import is_cut, too_few_bars
 from tradingagents.dataflows.prices import load_ohlcv, source_lines
 from tradingagents.dataflows.symbols import normalize_symbol
 from tradingagents.dataflows.vendors.yahoo.common import yf_retry
@@ -167,17 +168,20 @@ def _get_stock_stats_bulk(
     """
     from stockstats import wrap
 
+    cut = is_cut(data)
     df = wrap(data)
     df["Date"] = df["Date"].dt.strftime("%Y-%m-%d")
 
     df[indicator]  # This triggers stockstats to calculate the indicator
 
     result_dict = {}
-    for _, row in df.iterrows():
+    for bars, (_, row) in enumerate(df.iterrows(), 1):
         date_str = row["Date"]
         indicator_value = row[indicator]
 
-        if pd.isna(indicator_value):
+        if short := too_few_bars(indicator, bars, cut):
+            result_dict[date_str] = short
+        elif pd.isna(indicator_value):
             result_dict[date_str] = "N/A"
         else:
             result_dict[date_str] = str(indicator_value)
@@ -232,6 +236,7 @@ def get_stock_stats(
     ],
 ):
     data = load_ohlcv(symbol, as_of_date)
+    cut = is_cut(data)
     df = wrap(data)
     df["Date"] = df["Date"].dt.strftime("%Y-%m-%d")
     as_of_str = pd.to_datetime(as_of_date).strftime("%Y-%m-%d")
@@ -240,6 +245,9 @@ def get_stock_stats(
     matching_rows = df[df["Date"].str.startswith(as_of_str)]
 
     if not matching_rows.empty:
+        # The data ends at this date, so all of its bars count.
+        if short := too_few_bars(indicator, len(df), cut):
+            return short
         indicator_value = matching_rows[indicator].values[0]
         return indicator_value
     else:

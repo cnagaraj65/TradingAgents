@@ -387,6 +387,45 @@ def test_invented_tool_results_are_flagged_on_screen_and_in_word(app):
     assert warning in word_text(word(at))
 
 
+def price_check(**changes):
+    return {"run_date": "2026-12-27", "price_date": "2026-12-24", "first_bar": "2021-12-28", "bars": 1254,
+            "new_listing": False, "close_pending": False, "problem": "",
+            "note": "2026-12-27 is not a trading day. The last close is 2026-12-24.", **changes}
+
+
+def test_the_run_date_and_the_price_date_are_on_screen_and_in_word(app):
+    at, _ = app((final_state(price_check=price_check()), "Buy"))
+    run_analysis(at)
+
+    dates = ("Run date 2026-12-27, price date 2026-12-24. 2026-12-27 is not a trading day. "
+             "The last close is 2026-12-24.")
+    assert dates in [i.value for i in at.info]
+    document = word(at)
+    assert dates in word_text(document)
+    assert "Price Date: 2026-12-24" in next(p.text for p in document.paragraphs if "Signal:" in p.text)
+
+
+def test_a_session_still_open_is_a_warning(app):
+    note = "The 2026-12-28 session is still open. The last close is 2026-12-24."
+    at, _ = app((final_state(price_check=price_check(note=note, close_pending=True)), "Buy"))
+    run_analysis(at)
+    assert any(note in w.value for w in at.warning)
+    assert note in word_text(word(at))
+
+
+def test_a_run_without_prices_shows_review_and_why(app):
+    reason = "No usable price data, so no rating and no debate: no price rows"
+    check = price_check(price_date=None, first_bar=None, bars=0, note="", problem="no price rows")
+    at, _ = app(({"price_check": check, "final_rating": "REVIEW", "review_reason": reason,
+                  "final_trade_decision": f"**Rating**: REVIEW\n\n{reason}", "price_data": {}}, "REVIEW"))
+    run_analysis(at)
+
+    assert "Final Decision: REVIEW" in box(at)[0]
+    assert reason in [w.value for w in at.warning]
+    assert "Run date 2026-12-27, price date none." in text_of(at)
+    assert reason in word_text(word(at)) and "Price Date: none" in word_text(word(at))
+
+
 def test_the_word_report_keeps_its_formatting_and_survives_control_characters(app):
     text = "## Trend\n- **Up** since\x0b May\n\n| Level | Price |\n|---|---|\n| Support | 100 |"
     at, _ = app((final_state(market_report=text), "Buy"))

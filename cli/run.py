@@ -9,6 +9,7 @@ from pathlib import Path
 
 import typer
 from rich.live import Live
+from rich.markup import escape
 
 from cli.display import (
     ANALYST_ORDER,
@@ -31,6 +32,7 @@ from tradingagents.graph.analyst_execution import (
     build_analyst_execution_plan,
 )
 from tradingagents.graph.trading_graph import TradingAgentsGraph
+from tradingagents.reporting import price_dates_text
 
 
 def _run_directory(config: dict, ticker: str, trade_date: str) -> Path:
@@ -377,7 +379,11 @@ def run_analysis(checkpoint: bool | None = None, portfolio=None, flags=None):
 
     # A decision nobody can read is not a position. Say so here rather than
     # leaving the run to look like a normal result.
-    if is_review(run_rating(final_state)):
+    if dates := price_dates_text(final_state):
+        console.print(f"{dates}\n")
+    if final_state.get("review_reason"):
+        console.print(f"[yellow]Rating: REVIEW. {escape(final_state['review_reason'])}[/yellow]\n")
+    elif is_review(run_rating(final_state)):
         console.print(
             "[yellow]No rating could be read from the final decision, so this run "
             "is recorded for review rather than as a position. Re-run, or read the "
