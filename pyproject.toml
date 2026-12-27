@@ -42,6 +42,11 @@ bedrock = [
     "langchain-aws>=1.7.9",
 ]
 
+# Polygon.io (now Massive) prices and company news: pip install "tradingagents[polygon]".
+polygon = [
+    "massive>=2.15",
+]
+
 [project.scripts]
 tradingagents = "cli.main:app"
 

@@ -31,4 +31,9 @@ STOCKAI_CONFIG.update({
     # Reddit shut down the RSS feeds this version reads (404 since November 2026).
     "reddit_enabled": False,
 })
-STOCKAI_CONFIG["data_vendors"]["fundamental_data"] = "sec_edgar,yfinance"
+STOCKAI_CONFIG["data_vendors"].update({
+    "core_stock_apis": "polygon,yfinance",
+    "technical_indicators": "polygon,yfinance",
+    "news_data": "polygon,yfinance",    # global news and insider trades stay on Yahoo
+    "fundamental_data": "sec_edgar,yfinance",
+})

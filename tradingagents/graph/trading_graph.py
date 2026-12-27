@@ -12,6 +12,7 @@ from tradingagents.agents.context import build_instrument_context, resolve_instr
 from tradingagents.agents.rating import run_rating
 from tradingagents.dataflows.config import run_config, run_config_context, set_config
 from tradingagents.dataflows.date_window import get_current_date, is_historical
+from tradingagents.dataflows.prices import PriceRun, enter_price_run, price_run
 from tradingagents.dataflows.symbols import safe_ticker_component
 from tradingagents.default_config import DEFAULT_CONFIG
 from tradingagents.llm_clients import create_tier_client, tier_provider
@@ -19,7 +20,13 @@ from tradingagents.memory import TradingMemoryLog, settlement
 from tradingagents.memory.reflection import Reflector
 from tradingagents.reporting import write_report_tree
 
-from .checkpointer import checkpoint_step, clear_checkpoint, get_checkpointer, thread_id
+from .checkpointer import (
+    checkpoint_step,
+    clear_checkpoint,
+    get_checkpointer,
+    prices_path,
+    thread_id,
+)
 from .conditional_logic import ConditionalLogic
 from .propagation import Propagator
 from .setup import GraphSetup
@@ -216,7 +223,15 @@ class TradingAgentsGraph:
             logger.info("Resuming from step %d for %s on %s", step, company_name, trade_date)
         else:
             logger.info("Starting fresh for %s on %s", company_name, trade_date)
-        return thread_id(company_name, str(trade_date), signature)
+        thread = thread_id(company_name, str(trade_date), signature)
+        if step is None:    # a price source saved without a checkpoint belongs to no run
+            prices_path(self.config["data_cache_dir"], thread).unlink(missing_ok=True)
+        return thread
+
+    def _saved_prices(self, args: dict) -> Path | None:
+        """Where the run given these graph arguments keeps its price source, if it is checkpointed."""
+        thread = (args.get("config") or {}).get("configurable", {}).get("thread_id")
+        return prices_path(self.config["data_cache_dir"], thread) if thread else None
 
     def checkpoint_input(self, init_state):
         """The value to stream/invoke: ``None`` to resume an existing checkpoint,
@@ -395,7 +410,9 @@ class TradingAgentsGraph:
                 if state is not None:
                     final_state.update(state)
         else:
-            final_state = self.graph.invoke(graph_input, **args)
+            with price_run(self._saved_prices(args)) as prices:
+                final_state = self.graph.invoke(graph_input, **args)
+            final_state = {**final_state, "price_data": prices.records}
 
         self.record_decision(company_name, trade_date, final_state)
 
@@ -408,7 +425,8 @@ class TradingAgentsGraph:
         """Stream a run as ``(messages, state)`` pairs.
 
         ``messages`` are the agents' messages, the analysts' included. ``state``
-        is the run's state after a top-level step; for a step inside an analyst's
+        is the run's state after a top-level step, with ``price_data``, the price
+        source that has served the run so far; for a step inside an analyst's
         graph it is that analyst's report once filed, else None.
 
         Each analyst works in a graph of its own, and the run's state takes the
@@ -420,6 +438,8 @@ class TradingAgentsGraph:
         # when the process-wide config has changed since. Each step runs in the
         # run's context, so the caller keeps its own between steps.
         context = run_config_context(self.config)
+        prices = PriceRun(self._saved_prices(args))
+        context.run(enter_price_run, prices)
         stream = context.run(self.graph.stream, graph_input, subgraphs=True, **args)
         try:
             while (step := context.run(next, stream, None)) is not None:
@@ -431,7 +451,7 @@ class TradingAgentsGraph:
                         if result.get("messages") or report:
                             yield result.get("messages", []), report or None
                 elif mode == "values":
-                    yield chunk.get("messages", []), chunk
+                    yield chunk.get("messages", []), {**chunk, "price_data": prices.records}
         finally:
             context.run(stream.close)
 
@@ -463,6 +483,8 @@ class TradingAgentsGraph:
             "final_trade_decision": final_state["final_trade_decision"],
             "final_rating": run_rating(final_state),
             "run_settings": self.run_settings(),
+            # Who served the prices; the settings only name who was allowed to.
+            "price_data": final_state.get("price_data", {}),
         }
 
         # A ticker that would escape the results directory is rejected.

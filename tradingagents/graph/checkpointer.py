@@ -38,6 +38,13 @@ def thread_id(ticker: str, date: str, signature: str = "") -> str:
     return hashlib.sha256(base.encode()).hexdigest()[:16]
 
 
+def prices_path(data_dir: str | Path, thread: str) -> Path:
+    """Where a checkpointed run keeps its price source, so that it resumes with the same one."""
+    p = Path(data_dir) / "checkpoints"
+    p.mkdir(parents=True, exist_ok=True)
+    return p / f"{thread}.prices.json"
+
+
 @contextmanager
 def get_checkpointer(data_dir: str | Path, ticker: str) -> Generator[SqliteSaver, None, None]:
     """Context manager yielding a SqliteSaver backed by a per-ticker DB."""
@@ -75,6 +82,8 @@ def clear_all_checkpoints(data_dir: str | Path) -> int:
     cp_dir = Path(data_dir) / "checkpoints"
     if not cp_dir.exists():
         return 0
+    for path in cp_dir.glob("*.prices.json"):
+        path.unlink(missing_ok=True)
     dbs = list(cp_dir.glob("*.db"))
     for db in dbs:
         for path in (db, *cp_dir.glob(f"{db.name}-*")):
@@ -83,11 +92,12 @@ def clear_all_checkpoints(data_dir: str | Path) -> int:
 
 
 def clear_checkpoint(data_dir: str | Path, ticker: str, date: str, signature: str = "") -> None:
-    """Remove checkpoint for a specific ticker+date by deleting the thread's rows."""
+    """Remove checkpoint for a specific ticker+date: the thread's rows and its price source."""
+    tid = thread_id(ticker, date, signature)
+    prices_path(data_dir, tid).unlink(missing_ok=True)
     db = _db_path(data_dir, ticker)
     if not db.exists():
         return
-    tid = thread_id(ticker, date, signature)
     conn = sqlite3.connect(str(db))
     try:
         for table in ("writes", "checkpoints"):

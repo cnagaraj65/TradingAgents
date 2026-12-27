@@ -9,20 +9,21 @@ from types import SimpleNamespace
 import pandas as pd
 import pytest
 
-import tradingagents.dataflows.vendors.yahoo.market as yfin
+from tradingagents.dataflows import prices
 from tradingagents.dataflows.config import set_config
 from tradingagents.dataflows.vendors.yahoo import ohlcv
 
 
 @pytest.mark.unit
-def test_get_yfin_requests_inclusive_end(monkeypatch):
+def test_the_price_tool_includes_the_end_date(monkeypatch, tmp_path):
+    set_config({"data_cache_dir": str(tmp_path)})
     captured = {}
 
     class FakeTicker:
         def __init__(self, symbol):
             pass
 
-        def history(self, start, end):
+        def history(self, start, end, **kwargs):
             captured["start"] = start
             captured["end"] = end
             idx = pd.to_datetime(["2025-05-08", "2025-05-09"])
@@ -32,11 +33,13 @@ def test_get_yfin_requests_inclusive_end(monkeypatch):
                 index=idx,
             )
 
-    monkeypatch.setattr(yfin.yf, "Ticker", FakeTicker)
-    out = yfin.get_YFin_data_online("AAPL", "2025-05-01", "2025-05-09")
+    monkeypatch.setattr(ohlcv.yf, "Ticker", FakeTicker)
+    out = prices.get_stock_data("AAPL", "2025-05-01", "2025-05-09")
 
-    # end is requested one day past end_date so 2025-05-09 is included (#987).
-    assert captured["end"] == "2025-05-10"
+    # The end_date's own row is served (#987). The download always runs through
+    # today, whose row needs an exclusive end of tomorrow (#986).
+    assert "\n2025-05-09,2.00," in out
+    assert captured["end"] == f"{pd.Timestamp.today() + pd.Timedelta(days=1):%Y-%m-%d}"
     # Header still reflects the requested range, not the internal +1 day.
     assert "to 2025-05-09" in out
 

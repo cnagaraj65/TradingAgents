@@ -313,6 +313,26 @@ SEC_EDGAR_USER_AGENT="Your Name your@email.com"
 
 It covers companies that file with the SEC, including foreign companies listed in the US. Anything else, such as Hong Kong or A-share listings, falls through to the next vendor in the chain. EDGAR's machine-readable filings begin in 2009, and a fourth quarter is reported as unavailable rather than derived, because filers publish it only inside the annual figure.
 
+### Prices from Polygon (Massive)
+
+US stock and ETF prices, indicators and company news can come from Polygon.io, now called Massive. Install the client with `pip install ".[polygon]"`, set `POLYGON_API_KEY`, and name the vendor:
+
+```python
+config["data_vendors"].update({
+    "core_stock_apis": "polygon,yfinance",
+    "technical_indicators": "polygon,yfinance",
+    "news_data": "polygon,yfinance",
+})
+```
+
+Prices, indicators and the verified snapshot read one source per run: the first vendor in the `core_stock_apis` order to serve the symbol, whatever order `technical_indicators` gives. It is kept until the run ends, a resumed run included. If it fails partway, prices are reported as unavailable rather than taken from another vendor. Every output names the source and its adjustment, and the state log (`price_data`) and the report record which one served. The bar of a session that was still open when it was downloaded is labelled as not final. Decisions are still scored on Yahoo closes.
+
+Limits to know when reading the prices:
+
+- **Past prices are restated for later splits.** A price for a past date is adjusted for every split up to the download, so it can differ from the price traded that day. This holds for both vendors. Yahoo's are also restated for dividends and Polygon's are not, so the two differ before an ex-dividend date.
+- **A reused ticker may mix companies.** Bars belong to a ticker, not to a company, so one series can hold the bars of two companies that used the same ticker.
+- At most five years of history are read, ending today.
+
 ### Current holdings
 
 By default the agents do not know what you hold, so their guidance is written for a reader who applies it to their own position. Pass a portfolio to have the trader, the risk analysts and the portfolio manager work against your actual book.

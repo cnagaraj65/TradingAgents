@@ -1,5 +1,6 @@
 import logging
 import os
+from collections.abc import Callable
 
 import pandas as pd
 import yfinance as yf
@@ -22,6 +23,12 @@ MAX_OHLCV_STALE_DAYS = 10
 # up today's close soon after it publishes, long enough that a day with no bar
 # at all (weekend, holiday) cannot trigger a download on every call.
 OHLCV_CACHE_TTL_SECONDS = 900
+
+SOURCE = {"source": "Yahoo Finance", "adjustment": "adjusted for splits and dividends"}
+
+# When a US stock's daily bar is taken as final, New York time: the 16:00 close,
+# plus the delay of a delayed feed. A half day is called final late, never early.
+_US_FINAL = pd.Timedelta(hours=16, minutes=20)
 
 
 def _ensure_date_column(data: pd.DataFrame) -> pd.DataFrame:
@@ -158,21 +165,68 @@ def _cache_is_fresh(data_file, as_of_dt, now) -> bool:
     return as_of_dt.date() < now.date() or (now - written).total_seconds() <= OHLCV_CACHE_TTL_SECONDS
 
 
-def load_ohlcv(symbol: str, as_of_date: str, fill_gaps: bool = True) -> pd.DataFrame:
-    """Fetch OHLCV data with caching, filtered to prevent look-ahead bias.
+def _session_is_final(bar_date, canonical: str, downloaded: pd.Timestamp) -> bool:
+    """Whether the session of a daily bar had closed when it was downloaded (UTC).
 
-    Downloads 5 years of data up to today and caches per symbol. On
-    subsequent calls the cache is reused. Rows after as_of_date are
-    filtered out so backtests never see future prices.
+    ``bar_date`` is the vendor's own stamp, midnight in the market's time zone; one
+    without a zone is read as New York. Only US stock hours are known here: any
+    other bar is final once its market's day is over, which is exact for a coin
+    and late for a stock listed elsewhere.
+    """
+    day = pd.Timestamp(bar_date).normalize()
+    new_york = day.tz_localize(None).tz_localize("America/New_York")
+    if day.tzinfo is None:
+        day = new_york
+    us_stock = day == new_york and not canonical.endswith(("=F", "=X"))
+    return bool(downloaded >= day + (_US_FINAL if us_stock else pd.Timedelta(days=1)))
+
+
+def load_ohlcv(symbol: str, as_of_date: str, fill_gaps: bool = True) -> pd.DataFrame:
+    """Yahoo's daily bars up to ``as_of_date``, under the rules of ``cached_ohlcv``."""
+    # Resolve broker/forex symbols (XAUUSD+ -> GC=F) to Yahoo's convention.
+    canonical = normalize_symbol(symbol)
+
+    def download(start: str, end: str) -> pd.DataFrame:
+        # yf.download catches every error, a rate limit included, and returns
+        # an empty frame. Ticker.history raises the rate limit, so it is retried.
+        downloaded = yf_retry(lambda: yf.Ticker(canonical).history(
+            start=start,
+            end=end,
+            auto_adjust=True,
+            actions=False,
+        ))
+        if downloaded is None:
+            raise_for_empty(symbol, canonical, "price rows")
+        downloaded = _ensure_date_column(downloaded.reset_index())
+        if downloaded.empty or "Close" not in downloaded.columns:
+            raise_for_empty(symbol, canonical, "price rows")
+        return downloaded
+
+    return cached_ohlcv(symbol, canonical, as_of_date, "YFin", download, fill_gaps)
+
+
+def cached_ohlcv(
+    symbol: str,
+    canonical: str,
+    as_of_date: str,
+    source: str,
+    download: Callable[[str, str], pd.DataFrame],
+    fill_gaps: bool = True,
+) -> pd.DataFrame:
+    """A vendor's daily bars with caching, filtered to prevent look-ahead bias.
+
+    ``download(start, end)`` returns 5 years of data up to today, or raises when
+    there is none; it is cached per symbol and ``source``, so two vendors never
+    share a file. On subsequent calls the cache is reused. Rows after as_of_date
+    are filtered out so backtests never see future prices. ``attrs`` on the
+    result says whether its last bar was final when downloaded.
 
     ``fill_gaps`` carries prices forward over gaps so indicators compute on a
     continuous series. Pass ``False`` to read the values as the vendor reported
     them, leaving a cell that was never reported empty.
     """
-    # Resolve broker/forex symbols (XAUUSD+ -> GC=F) to Yahoo's convention,
-    # then reject values that would escape the cache directory when
-    # interpolated into the cache filename (e.g. ``../../tmp/x``).
-    canonical = normalize_symbol(symbol)
+    # Reject values that would escape the cache directory when interpolated
+    # into the cache filename (e.g. ``../../tmp/x``).
     safe_symbol = safe_ticker_component(canonical)
 
     config = get_config()
@@ -190,40 +244,30 @@ def load_ohlcv(symbol: str, as_of_date: str, fill_gaps: bool = True) -> pd.DataF
     os.makedirs(config["data_cache_dir"], exist_ok=True)
     data_file = os.path.join(
         config["data_cache_dir"],
-        f"{safe_symbol}-YFin-data.csv",
+        f"{safe_symbol}-{source}-data.csv",
     )
 
     # A cached file may be empty if a prior fetch failed (unknown symbol,
     # transient rate limit). Treat an empty/columnless cache as a miss and
     # re-fetch rather than serving the poisoned file forever.
-    data = None
+    data, written = None, now
     if os.path.exists(data_file):
+        cached_at = pd.Timestamp.fromtimestamp(os.path.getmtime(data_file))
         cached = pd.read_csv(data_file, on_bad_lines="skip", encoding="utf-8")
         if (
             not cached.empty
             and "Close" in cached.columns
             and _cache_is_fresh(data_file, as_of_dt, now)
         ):
-            data = cached
+            data, written = cached, cached_at
 
     if data is None:
-        # yf.download catches every error, a rate limit included, and returns
-        # an empty frame. Ticker.history raises the rate limit, so it is retried.
-        downloaded = yf_retry(lambda: yf.Ticker(canonical).history(
-            start=start_str,
-            end=end_str,
-            auto_adjust=True,
-            actions=False,
-        ))
-        if downloaded is None:
-            raise_for_empty(symbol, canonical, "price rows")
-        downloaded = _ensure_date_column(downloaded.reset_index())
-        # Only cache real data — never persist an empty frame.
-        if downloaded.empty or "Close" not in downloaded.columns:
-            raise_for_empty(symbol, canonical, "price rows")
-        replace_file(data_file, lambda temp: downloaded.to_csv(temp, index=False, encoding="utf-8"))
-        data = downloaded
+        # Only cache real data: an empty answer raised in ``download``.
+        data = download(start_str, end_str)
+        replace_file(data_file, lambda temp: data.to_csv(temp, index=False, encoding="utf-8"))
 
+    data = _ensure_date_column(data)
+    bar_dates = data["Date"].copy()     # as stamped by the vendor, zone included
     data = _clean_dataframe(data)
 
     # Filter to as_of_date to prevent look-ahead bias in backtesting.
@@ -254,6 +298,11 @@ def load_ohlcv(symbol: str, as_of_date: str, fill_gaps: bool = True) -> pd.DataF
     # feeding year-old prices into indicators (#1021).
     _assert_ohlcv_not_stale(data, as_of_date, symbol, canonical)
 
+    if not data.empty:
+        # ``written`` is naive local time; a naive Timestamp.timestamp() would read it as UTC.
+        downloaded_at = pd.Timestamp(written.to_pydatetime().timestamp(), unit="s", tz="UTC")
+        data.attrs["last_bar_final"] = _session_is_final(
+            bar_dates.loc[data.index[-1]], canonical, downloaded_at)
     return data
 
 

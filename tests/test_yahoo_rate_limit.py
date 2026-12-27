@@ -19,7 +19,7 @@ from tradingagents.agents.tools import (
     get_stock_data,
     get_verified_market_snapshot,
 )
-from tradingagents.dataflows import router
+from tradingagents.dataflows import prices, router
 from tradingagents.dataflows.config import set_config
 from tradingagents.dataflows.date_window import get_current_date
 from tradingagents.dataflows.errors import VendorUnavailableError
@@ -164,7 +164,7 @@ def _yahoo_calls():
         pytest.param(lambda: fundamentals.get_company_profile("AAPL"), id="profile"),
         pytest.param(lambda: news.get_news_yfinance("AAPL", "2026-09-10", DAY), id="news"),
         pytest.param(lambda: news.get_global_news_yfinance(DAY, 7, 5), id="global_news"),
-        pytest.param(lambda: market.get_YFin_data_online("AAPL", "2026-09-10", DAY), id="stock_data"),
+        pytest.param(lambda: prices.get_stock_data("AAPL", "2026-09-10", DAY), id="stock_data"),
         pytest.param(lambda: market.get_closes("AAPL", "2026-09-10", DAY), id="closes"),
     ]
 
@@ -259,7 +259,6 @@ def test_only_yahoo_saying_a_window_has_no_prices_is_no_data(yahoo, debug, reaso
     from yfinance.exceptions import YFPricesMissingError
 
     from tradingagents.dataflows.errors import NoMarketDataError
-    from tradingagents.dataflows.vendors.yahoo import market
 
     def no_prices(self, **kwargs):
         raise YFPricesMissingError("AAPL", debug, yahoo_reason=reason)
@@ -267,7 +266,7 @@ def test_only_yahoo_saying_a_window_has_no_prices_is_no_data(yahoo, debug, reaso
     yahoo.setattr(yf.Ticker, "history", no_prices)
 
     with pytest.raises(NoMarketDataError if absent else VendorUnavailableError):
-        market.get_YFin_data_online("AAPL", "2026-09-21", "2026-09-25")
+        prices.get_stock_data("AAPL", "2026-09-21", "2026-09-25")
 
 
 @pytest.mark.unit
@@ -275,12 +274,10 @@ def test_a_missing_time_zone_is_not_taken_for_an_answer(yahoo):
     """yfinance reports a failed time-zone lookup the same way as a symbol without one."""
     from yfinance.exceptions import YFTzMissingError
 
-    from tradingagents.dataflows.vendors.yahoo import market
-
     def no_tz(self, **kwargs):
         raise YFTzMissingError("AAPL")
 
     yahoo.setattr(yf.Ticker, "history", no_tz)
 
     with pytest.raises(VendorUnavailableError):
-        market.get_YFin_data_online("AAPL", "2026-09-21", "2026-09-25")
+        prices.get_stock_data("AAPL", "2026-09-21", "2026-09-25")

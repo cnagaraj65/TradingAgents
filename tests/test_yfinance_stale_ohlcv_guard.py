@@ -6,6 +6,7 @@ existing try-next-vendor + single-sentinel handling applies and the sentinel
 surfaces the reason.
 """
 import copy
+import tempfile
 import unittest
 from unittest import mock
 
@@ -15,7 +16,7 @@ import pytest
 import tradingagents.dataflows.config as config_module
 import tradingagents.dataflows.vendors.yahoo.market as yahoo_market
 import tradingagents.default_config as default_config
-from tradingagents.dataflows import router
+from tradingagents.dataflows import prices, router
 from tradingagents.dataflows.config import set_config
 from tradingagents.dataflows.errors import NoMarketDataError
 from tradingagents.dataflows.vendors.yahoo.ohlcv import _assert_ohlcv_not_stale
@@ -60,7 +61,7 @@ class StaleGuardUnitTests(unittest.TestCase):
 
 @pytest.mark.unit
 class StaleGuardPropagationTests(unittest.TestCase):
-    def test_get_yfin_data_online_raises_on_stale_frame(self):
+    def test_the_price_tool_raises_on_stale_frame(self):
         stale = pd.DataFrame(
             {
                 "Open": [280.0], "High": [286.0], "Low": [278.0],
@@ -73,12 +74,14 @@ class StaleGuardPropagationTests(unittest.TestCase):
             def __init__(self, symbol):
                 pass
 
-            def history(self, start, end):
+            def history(self, **kwargs):
                 return stale
 
-        with mock.patch.object(yahoo_market.yf, "Ticker", DummyTicker), \
-                self.assertRaises(NoMarketDataError):
-            yahoo_market.get_YFin_data_online("CB", "2026-06-01", "2026-06-11")
+        with tempfile.TemporaryDirectory() as cache:
+            set_config({"data_cache_dir": cache})
+            with mock.patch.object(yahoo_market.yf, "Ticker", DummyTicker), \
+                    self.assertRaisesRegex(NoMarketDataError, "stale"):
+                prices.get_stock_data("CB", "2026-06-01", "2026-06-11")
 
 
 @pytest.mark.unit

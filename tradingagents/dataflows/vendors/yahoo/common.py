@@ -29,6 +29,11 @@ def price_text(value: float) -> str:
     return f"{whole}.{fraction.rstrip('0').ljust(2, '0')}"
 
 
+def volume_text(value: float) -> str:
+    """A volume as a whole number of shares; some vendors count fractions of one."""
+    return f"{value:.0f}"
+
+
 def raise_for_empty(symbol: str, canonical: str, what: str) -> None:
     """Report an empty Yahoo answer as an absence, or as an outage if it is one.
 

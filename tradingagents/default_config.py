@@ -159,12 +159,14 @@ def build_default_config() -> dict:
         # routed to vendors you didn't choose. For ordered fallback, list several,
         # e.g. "yfinance,alpha_vantage". "default" uses all available vendors.
         "data_vendors": {
-            "core_stock_apis": "yfinance",       # Options: alpha_vantage, yfinance
-            "technical_indicators": "yfinance",  # Options: alpha_vantage, yfinance
+            # Prices, indicators and the snapshot read one source per run, chosen in
+            # this order between polygon (needs POLYGON_API_KEY) and yfinance.
+            "core_stock_apis": "yfinance",       # Options: alpha_vantage, polygon, yfinance
+            "technical_indicators": "yfinance",  # Options: alpha_vantage, polygon, yfinance
             # Statements come from SEC EDGAR as filed (US filers), then Yahoo; the
         # overview and insider tools, which SEC EDGAR does not serve, from Yahoo.
         "fundamental_data": "sec_edgar,yfinance",  # Options: sec_edgar, alpha_vantage, yfinance
-            "news_data": "yfinance",             # Options: alpha_vantage, yfinance
+            "news_data": "yfinance",             # Options: alpha_vantage, polygon (company news only), yfinance
             "macro_data": "fred",                # Options: fred (needs FRED_API_KEY)
             "prediction_markets": "polymarket",  # Options: polymarket (keyless)
         },

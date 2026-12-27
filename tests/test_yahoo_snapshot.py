@@ -100,9 +100,12 @@ class TestPricesKeepTheirDigits:
         text = validator.build_verified_market_snapshot("SHIB-USD", "2026-05-20")
         assert "| Close | 0.0000135 |" in text and "| Close | 0.00 |" not in text
 
-    def test_the_price_table_shows_a_sub_cent_close(self, monkeypatch):
+    def test_the_price_table_shows_a_sub_cent_close(self, monkeypatch, tmp_path):
+        from tradingagents.dataflows import prices
+        from tradingagents.dataflows.config import set_config
         from tradingagents.dataflows.vendors.yahoo import market
 
+        set_config({"data_cache_dir": str(tmp_path)})
         days = pd.bdate_range("2026-05-11", "2026-05-15")
         frame = pd.DataFrame({"Open": 0.00000501, "High": 0.00000512, "Low": 0.00000499,
                               "Close": 0.00000503, "Volume": 10**9}, index=days)
@@ -115,5 +118,5 @@ class TestPricesKeepTheirDigits:
                 return frame
 
         monkeypatch.setattr(market.yf, "Ticker", _Ticker)
-        text = market.get_YFin_data_online("SHIB-USD", "2026-05-11", "2026-05-15")
+        text = prices.get_stock_data("SHIB-USD", "2026-05-11", "2026-05-15")
         assert "0.00000503" in text and ",0.0," not in text

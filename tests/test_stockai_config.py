@@ -32,6 +32,13 @@ def test_statements_come_from_sec_edgar_then_yahoo(stockai):
     assert set(vendors) == set(DEFAULT_CONFIG["data_vendors"])
 
 
+def test_prices_indicators_and_news_come_from_polygon_then_yahoo(stockai):
+    vendors = stockai.STOCKAI_CONFIG["data_vendors"]
+    for category in ("core_stock_apis", "technical_indicators", "news_data"):
+        assert vendors[category] == "polygon,yfinance"
+        assert DEFAULT_CONFIG["data_vendors"][category] == "yfinance"
+
+
 def test_reddit_is_off(stockai):
     # Reddit shut down the feeds this version reads.
     assert stockai.STOCKAI_CONFIG["reddit_enabled"] is False

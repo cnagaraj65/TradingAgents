@@ -16,9 +16,9 @@ import pandas as pd
 from stockstats import wrap
 
 from tradingagents.dataflows.errors import NoMarketDataError
+from tradingagents.dataflows.prices import load_ohlcv, source_lines
 from tradingagents.dataflows.symbols import normalize_symbol
-from tradingagents.dataflows.vendors.yahoo.common import price_text
-from tradingagents.dataflows.vendors.yahoo.ohlcv import load_ohlcv
+from tradingagents.dataflows.vendors.yahoo.common import price_text, volume_text
 
 # A fixed, common indicator set so the snapshot is the same shape every run.
 DEFAULT_SNAPSHOT_INDICATORS: tuple[str, ...] = (
@@ -97,6 +97,7 @@ def build_verified_market_snapshot(
         f"- Requested analysis date: {as_of_date}",
         f"- Latest trading row used: {latest_date}",
         "- Rows after the requested analysis date are excluded before verification.",
+        *(f"- {line}" for line in source_lines(df)),
         "",
         "### Latest verified OHLCV row",
         "",
@@ -104,7 +105,9 @@ def build_verified_market_snapshot(
         "|---|---:|",
     ]
     for field in ("Open", "High", "Low", "Close", "Volume"):
-        lines.append(f"| {field} | {_fmt(latest.get(field))} |")
+        value = latest.get(field)
+        text = volume_text(value) if field == "Volume" and pd.notna(value) else _fmt(value)
+        lines.append(f"| {field} | {text} |")
 
     lines += ["", "### Verified technical indicators (latest row)", "",
               "| Indicator | Value |", "|---|---:|"]

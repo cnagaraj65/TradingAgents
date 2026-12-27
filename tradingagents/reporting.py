@@ -17,6 +17,18 @@ def analyst_names(keys) -> list[str]:
     return ["sentiment" if key == "social" else key for key in keys or []]
 
 
+def price_data_text(final_state: dict) -> str | None:
+    """The price source that served the run, or None for a state that does not record it."""
+    served = final_state.get("price_data")
+    if served is None:
+        return None
+    return "; ".join(
+        f"{symbol} from {p['source']}, {p['adjustment']}, last bar {p['last_bar']}"
+        + ("" if p["last_bar_final"] else " (not final)")
+        for symbol, p in served.items()
+    ) or "no source recorded"
+
+
 def _header(ticker: str, final_state: dict, settings: dict | None) -> str:
     """The report's title and what produced it: analysis date, version, models, analysts, vendors."""
     lines = [f"# Trading Analysis Report: {ticker}", ""]
@@ -41,6 +53,8 @@ def _header(ticker: str, final_state: dict, settings: dict | None) -> str:
         vendors = {**(s("data_vendors") or {}), **(s("tool_vendors") or {})}
         if vendors:
             lines.append("- Data vendors: " + ", ".join(f"{k} {v}" for k, v in vendors.items()))
+    if price_data := price_data_text(final_state):
+        lines.append(f"- Price data: {price_data}")
     if final_state.get("memory_note"):
         lines.append(f"- Memory log: {final_state['memory_note']}")
     return "\n".join(lines) + "\n\n"
