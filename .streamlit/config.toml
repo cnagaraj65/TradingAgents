@@ -1,0 +1,17 @@
+# The look of the v0.2.3 app, which read these from the two folders it ran in.
+# The page's own CSS is dark: on Streamlit's light theme its messages and
+# expander titles cannot be read.
+[theme]
+base = "dark"
+primaryColor = "#06b6d4"
+backgroundColor = "#0a0e17"
+secondaryBackgroundColor = "#0f1724"
+textColor = "#f1f5f9"
+font = "sans serif"
+
+[server]
+# No hot reload: it would walk every library the package imports.
+fileWatcherType = "none"
+
+[browser]
+gatherUsageStats = false

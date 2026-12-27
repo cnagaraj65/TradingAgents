@@ -387,3 +387,21 @@ def test_the_memory_step_reads_lessons_as_of_the_trade_date_and_settles_once(tmp
 
     assert asked == ["2026-01-20", "2026-01-20"]
     assert (tmp_path / "log.md").read_text() == log_after_first
+
+
+@pytest.mark.unit
+def test_propagate_reports_each_agent_to_the_callers_callbacks(tmp_path, monkeypatch, offline):
+    from langchain_core.callbacks import BaseCallbackHandler
+
+    class Steps(BaseCallbackHandler):
+        started = []
+
+        def on_chain_start(self, *args, name=None, **kwargs):
+            self.started.append(name)
+
+    graph = _graph(tmp_path, monkeypatch, ScriptedModel())
+
+    _, signal = graph.propagate("NVDA", TRADE_DATE, callbacks=[Steps()])
+
+    assert signal == "Overweight"
+    assert {"Market Analyst", "Trader", "Portfolio Manager"} <= set(Steps.started)

@@ -47,6 +47,12 @@ polygon = [
     "massive>=2.15",
 ]
 
+# The Streamlit app (trading_agents_app.py) and its Word report: pip install -e ".[app]".
+app = [
+    "python-docx>=1.2",
+    "streamlit>=1.69",
+]
+
 [project.scripts]
 tradingagents = "cli.main:app"
 

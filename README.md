@@ -313,6 +313,17 @@ SEC_EDGAR_USER_AGENT="Your Name your@email.com"
 
 It covers companies that file with the SEC, including foreign companies listed in the US. Anything else, such as Hong Kong or A-share listings, falls through to the next vendor in the chain. EDGAR's machine-readable filings begin in 2009, and a fourth quarter is reported as unavailable rather than derived, because filers publish it only inside the annual figure.
 
+### Streamlit app
+
+`trading_agents_app.py` runs an analysis from the browser with the settings in `stockai_config.py`, and exports it to Word:
+
+```bash
+pip install -e ".[app]"
+streamlit run trading_agents_app.py
+```
+
+One run is active at a time. A failed run is not started again by itself: its finished agents stay in the checkpoint and **Resume** continues from there. The optional portfolio file is JSON, as read by `tradingagents/portfolio.py`.
+
 ### Prices from Polygon (Massive)
 
 US stock and ETF prices, indicators and company news can come from Polygon.io, now called Massive. Install the client with `pip install ".[polygon]"`, set `POLYGON_API_KEY`, and name the vendor:
