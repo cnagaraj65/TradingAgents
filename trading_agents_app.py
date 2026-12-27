@@ -4,7 +4,7 @@ The page only starts runs and draws them. The work is done in stockai_app, on a
 thread that never touches Streamlit.
 """
 
-from datetime import date, timedelta
+from datetime import date
 
 import streamlit as st
 
@@ -21,6 +21,7 @@ PROGRESS_ICONS = {
     runner.WAITING: "⬜", runner.RUNNING: "🔄", runner.DONE: "✅",
     runner.SAVED: "✅", runner.FAILED: "❌", runner.NOT_RUN: "➖",
 }
+PAST_DATE_NOTE = "Past date: company overview, insider trades and prediction markets are not available."
 PORTFOLIO_HELP = (
     'JSON, for example {"cash": 25000, "currency": "USD", "positions": '
     '[{"ticker": "NVDA", "quantity": 50, "average_price": 182.5}]}'
@@ -93,11 +94,10 @@ with st.sidebar:
 
     ticker = st.text_input("Ticker Symbol", value="NVDA", max_chars=10).upper().strip()
 
-    analysis_date = st.date_input(
-        "Analysis Date",
-        value=date.today() - timedelta(days=1),
-        max_value=date.today(),
-    )
+    today = date.today()
+    analysis_date = st.date_input("Analysis Date", value=today, max_value=today)
+    if analysis_date and analysis_date < today:
+        st.caption(PAST_DATE_NOTE)
 
     st.subheader("Analysts")
     st.caption("Select which analysts to run (fewer = faster)")

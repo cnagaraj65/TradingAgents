@@ -314,8 +314,34 @@ def test_a_portfolio_file_that_cannot_be_read_stops_the_run(app):
     assert "No portfolio supplied" not in text_of(at)
 
 
+PAST_DATE_NOTE = ("Past date: company overview, insider trades and prediction markets are not "
+                  "available.")
+
+
+def test_the_analysis_date_is_today_and_carries_no_note(app):
+    at, graph = app((final_state(), "Buy"))
+    assert at.date_input[0].value == date.today()
+    assert PAST_DATE_NOTE not in text_of(at)
+
+    run_analysis(at)
+
+    assert graph.calls[0][1] == date.today().isoformat()
+
+
+def test_an_earlier_date_says_what_is_not_available(app):
+    earlier = date.today() - timedelta(days=1)
+    at, graph = app((final_state(), "Buy"))
+
+    at.date_input[0].set_value(earlier).run()
+
+    assert PAST_DATE_NOTE in [c.value for c in at.sidebar.caption]
+    run_analysis(at)
+    assert graph.calls[0][1] == earlier.isoformat()
+    at.date_input[0].set_value(date.today()).run()
+    assert PAST_DATE_NOTE not in text_of(at)
+
+
 def test_the_word_report_records_the_run_settings(app):
-    yesterday = (date.today() - timedelta(days=1)).isoformat()
     at, graph = app((final_state(), "Buy"))
     run_analysis(at)
 
@@ -326,7 +352,7 @@ def test_the_word_report_records_the_run_settings(app):
     assert rows["Quick think model"] == "claude-haiku-5-5"
     assert rows["Analysts"] == "market, sentiment, news, fundamentals"
     assert "fundamental_data: sec_edgar, yfinance" in rows["Data vendors"]
-    assert rows["Analysis date"] == graph.calls[0][1] == yesterday
+    assert rows["Analysis date"] == graph.calls[0][1] == date.today().isoformat()
     assert rows["Run time"].startswith(f"{date.today():%Y-%m-%d} ")
 
 
