@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import json
 import sys
 from pathlib import Path
 
@@ -13,6 +12,7 @@ from stockai_eval.cases import load_cases
 from stockai_eval.logger import Refused, log_date
 from stockai_eval.report import report
 from stockai_eval.settings import CALLS_PER_CASE, CASE_COST, REPEATS, STAGES
+from stockai_eval.spend import read_ledger
 from stockai_eval.version import NotFrozen
 from tradingagents.dataflows.errors import VendorError
 from tradingagents.dataflows.files import locked
@@ -22,8 +22,7 @@ HOME = Path(PROJECT_DIR) / "evaluation_runs"
 
 def _spend(root: Path) -> tuple[float, list[str]]:
     """What a stage cost, in total and for each kind of work."""
-    path = root / "spend.jsonl"
-    calls = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()] if path.exists() else []
+    calls = read_ledger(root / "spend.jsonl")
     work: dict[str, float] = {}
     for call in calls:
         work[call["label"]] = work.get(call["label"], 0.0) + call["usd"]

@@ -3,6 +3,10 @@ from abc import ABC, abstractmethod
 from typing import Any
 
 
+class ReplyCutOff(RuntimeError):
+    """The model reached the output limit, so its reply is incomplete and may not be used."""
+
+
 def normalize_content(response):
     """Normalize LLM response content to a plain string.
 

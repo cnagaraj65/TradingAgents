@@ -115,7 +115,8 @@ class _Evening:
 
     def graph(self, repeat: int) -> TradingAgentsGraph:
         if repeat not in self.graphs:
-            self.graphs[repeat] = TradingAgentsGraph(config=self.own_config(repeat), callbacks=[self.meters[repeat]])
+            self.graphs[repeat] = TradingAgentsGraph(config=self.own_config(repeat), callbacks=[self.meters[repeat]],
+                                                     http_client=self.meters[repeat].http_client())
         return self.graphs[repeat]
 
     # --- one case -------------------------------------------------------------------
@@ -218,7 +219,7 @@ class _Evening:
 
     def _single(self, symbol: str, repeat: int, data: str, facts: dict, earnings: dict) -> dict:
         meter = Meter(self.ledger, f"{self.date} {symbol} single-{repeat}")
-        llm = create_tier_client(self.config, "deep", callbacks=[meter]).get_llm()
+        llm = create_tier_client(self.config, "deep", callbacks=[meter], http_client=meter.http_client()).get_llm()
         answer = single_call.ask(llm, symbol, self.date, data)
         prices = {kind: getattr(answer, kind) for kind in ("entry", "stop", "target")}
         levels = {"action": "Buy", **{kind: {"value": value, "agent": "single call"} for kind, value in prices.items()}}

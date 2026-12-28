@@ -49,6 +49,12 @@ def test_temperature_is_never_sent(stockai):
     assert "temperature" not in build_llm_kwargs(stockai.STOCKAI_CONFIG)
 
 
+def test_replies_are_limited_to_16000_tokens(stockai):
+    # Normal runs and the evaluation share this setting, so the test measures the system in use.
+    assert stockai.STOCKAI_CONFIG["max_tokens"] == 16_000
+    assert build_llm_kwargs(stockai.STOCKAI_CONFIG)["max_tokens"] == 16_000
+
+
 def test_results_stay_in_this_project_and_out_of_git(stockai):
     results = Path(stockai.STOCKAI_CONFIG["results_dir"])
     assert results == PROJECT_DIR / "results"

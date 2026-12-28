@@ -28,6 +28,9 @@ STOCKAI_CONFIG.update({
     "memory_log_path": str(PROJECT_DIR / "memory" / "trading_memory.md"),
     "data_cache_dir": str(PROJECT_DIR / "data_cache"),
     "checkpoint_enabled": True,
+    # The longest reply, thinking included, in normal and evaluation runs alike. One cut off
+    # here is a failed step. The evaluation's spending cap sets aside this much for each call.
+    "max_tokens": 16_000,
     # Reddit shut down the RSS feeds this version reads (404 since November 2026).
     "reddit_enabled": False,
     # The fact checker (tradingagents/agents/fact_check.py), all in percent.

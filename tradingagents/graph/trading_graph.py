@@ -72,6 +72,7 @@ class TradingAgentsGraph:
         debug=False,
         config: dict[str, Any] = None,
         callbacks: list | None = None,
+        http_client: Any = None,
     ):
         """Initialize the trading agents graph and components.
 
@@ -80,6 +81,7 @@ class TradingAgentsGraph:
             debug: Whether to run in debug mode
             config: Configuration dictionary. If None, uses default config
             callbacks: Optional list of callback handlers (e.g., for tracking LLM/tool stats)
+            http_client: Optional HTTP client for both models, for a caller that watches each request
         """
         self.debug = debug
         self.config = config or DEFAULT_CONFIG
@@ -91,6 +93,8 @@ class TradingAgentsGraph:
         os.makedirs(self.config["results_dir"], exist_ok=True)
 
         extra = {"callbacks": self.callbacks} if self.callbacks else {}
+        if http_client is not None:
+            extra["http_client"] = http_client
         self.deep_thinking_llm = create_tier_client(self.config, "deep", **extra).get_llm()
         self.quick_thinking_llm = create_tier_client(self.config, "quick", **extra).get_llm()
 

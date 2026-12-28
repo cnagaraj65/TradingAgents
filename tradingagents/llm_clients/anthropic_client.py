@@ -3,7 +3,7 @@ from typing import Any
 
 from langchain_anthropic import ChatAnthropic
 
-from .base_client import BaseLLMClient, normalize_content
+from .base_client import BaseLLMClient, ReplyCutOff, normalize_content
 from .validators import validate_model
 
 _PASSTHROUGH_KWARGS = (
@@ -54,7 +54,7 @@ def _supports_forced_tool(model: str) -> bool:
 
 
 class NormalizedChatAnthropic(ChatAnthropic):
-    """ChatAnthropic with normalized content output.
+    """ChatAnthropic with normalized content output, which refuses a reply that was cut off.
 
     Claude models with extended thinking or tool use return content as a
     list of typed blocks. This normalizes to string for consistent
@@ -62,7 +62,12 @@ class NormalizedChatAnthropic(ChatAnthropic):
     """
 
     def invoke(self, input, config=None, **kwargs):
-        return normalize_content(super().invoke(input, config, **kwargs))
+        response = super().invoke(input, config, **kwargs)
+        # Checked here and not in _generate, so that callbacks still get the usage that was billed.
+        if response.response_metadata.get("stop_reason") == "max_tokens":
+            raise ReplyCutOff(f"{self.model} reached the limit of {kwargs.get('max_tokens', self.max_tokens)} "
+                              "output tokens. Its reply was cut off and is not used.")
+        return normalize_content(response)
 
     def with_structured_output(self, schema, *, method=None, **kwargs):
         method = method or ("function_calling" if _supports_forced_tool(self.model) else "json_schema")

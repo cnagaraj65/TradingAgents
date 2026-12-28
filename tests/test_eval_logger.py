@@ -16,6 +16,7 @@ from stockai_eval import logger as evaluation
 from stockai_eval.cases import load_cases
 from stockai_eval.settings import PILOT, STAGE2, Stage
 from stockai_eval.single_call import PROMPT, SingleCall
+from stockai_eval.spend import read_ledger
 from tests.test_graph_end_to_end import ScriptedModel, _Client
 from tests.test_input_checks import long_history, yahoo  # noqa: F401 - yahoo is a fixture
 from tradingagents.agents import context
@@ -36,6 +37,7 @@ class PaidModel(ScriptedModel):
     prompts: list = Field(default_factory=list)
     broken: list = Field(default_factory=list)      # one entry is used up per failing call
     model: str = "claude-haiku-5-5"
+    max_tokens: int = 16_000
 
     def _get_ls_params(self, stop=None, **kwargs):
         return {**super()._get_ls_params(stop, **kwargs), "ls_model_name": self.model}
@@ -75,6 +77,7 @@ def lab(monkeypatch, tmp_path, yahoo):  # noqa: F811
     class Lab:
         model, clock, root = PaidModel(), Clock(), tmp_path / "eval"
         asked, stage, version = [], STAGE, {"fingerprint": "v1"}
+        http_clients: list = []
         drawn = [{"ticker": "AAA", "symbol": "AAA"}, {"ticker": "BBB", "symbol": "BBB"}]
 
         def run(self, stage=None):
@@ -87,7 +90,7 @@ def lab(monkeypatch, tmp_path, yahoo):  # noqa: F811
                     for p in sorted((self.root / "dates" / DATE).glob(f"*/{name}.json"))}
 
     lab = Lab()
-    lab.asked = []
+    lab.asked, lab.http_clients = [], []
     yahoo.bars = long_history()
     yahoo.at(f"{DATE} 18:00")
     lab.yahoo = yahoo
@@ -102,7 +105,8 @@ def lab(monkeypatch, tmp_path, yahoo):  # noqa: F811
     monkeypatch.setattr(sentiment_analyst, "fetch_reddit_posts", lambda *a, **k: "no posts")
     context._identity.cache_clear()
 
-    def client(config, tier, callbacks=(), **kwargs):
+    def client(config, tier, callbacks=(), http_client=None, **kwargs):
+        lab.http_clients.append((callbacks[0], http_client))
         model = lab.model.model_copy(update={"callbacks": list(callbacks)})
         return _Client(model)
     monkeypatch.setattr(trading_graph, "create_tier_client", client)
@@ -191,8 +195,14 @@ def test_the_cap_stops_the_evening(lab):
     assert 0 < made < 12       # one case is about 60
     cases, dropped = load_cases(lab.root)
     assert cases == [] and {d["reason"] for d in dropped} == {"not finished: the spending cap was reached"}
-    spent = [json.loads(x)["usd"] for x in (lab.root / "spend.jsonl").read_text().splitlines()]
-    assert sum(spent) <= 0.009
+    assert sum(call["usd"] for call in read_ledger(lab.root / "spend.jsonl")) <= 0.009
+
+
+def test_every_model_of_an_evening_reports_its_retries(lab):
+    lab.run()
+    assert len(lab.http_clients) == 3 * 2 + 2 * 3       # both models of each repeat, and the single calls
+    for meter, http_client in lab.http_clients:
+        assert [hook.__self__ for hook in http_client.event_hooks["request"]] == [meter]
 
 
 def test_logging_the_same_evening_again_repeats_nothing(lab):
