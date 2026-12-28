@@ -2,7 +2,8 @@
 
 # Model ID: (name, price per million tokens), in the order shown. Prices are from Anthropic's page
 # on 2026-12-28; Haiku's are for prompts up to 100,000 tokens, and longer ones cost more.
-# Sonnet 5.6 and Haiku 5.5 have real runs behind them. Opus 5.6 and Fable 5.2 have offline tests only.
+# Sonnet 5.6 and Haiku 5.5 have real runs behind them. Opus 5.6 and Fable 5.2 passed a small paid check
+# on 2026-12-28 (one tool call and one structured reply each) but have no full run behind them yet.
 OFFERED = {
     "claude-sonnet-5-6": ("Claude Sonnet 5.6", "$2 in / $10 out"),
     "claude-opus-5-6": ("Claude Opus 5.6", "$4 in / $20 out"),
