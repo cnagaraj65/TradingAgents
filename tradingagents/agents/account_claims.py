@@ -26,7 +26,7 @@ class Claim(NamedTuple):
 # Every repeat over digits is possessive, so a long number cannot be retried digit by digit.
 _N = r"(?:\d{1,3}(?:,\d{3})++|\d++)(?:\.\d++)?+(?![.,]?\d)"
 _SUM = (rf"(?:(?-i:[A-Z]{{3}})\s?|(?:US|HK|C|A)?[$€£¥₹]\s?)?(?P<sum>{_N})"
-        r"(?P<scale>\s?(?:k|thousand|m|million|bn?|billion)\b)?+(?!\s?(?:%|x\b|percent|shares|units|days?|weeks?|months?|years?))")
+        r"(?P<scale>\s?(?:k|thousand|m|million|bn?|billion)\b)?+(?!\s?(?:%|x\b|trillion|percent|shares|units|days?|weeks?|months?|years?))")
 _SCALE = {"": 1, "k": 1e3, "thousand": 1e3, "m": 1e6, "million": 1e6, "b": 1e9, "bn": 1e9, "billion": 1e9}
 _OWN = r"\b(?:your|my|our)"
 _NOW = r"(?:(?:already|currently|now|still|also|existing|current)\s+)*+"
@@ -42,10 +42,10 @@ _CLAUSE = re.compile(r"[,;()]\s|\s[—–-]\s|\bbut\b", re.I)
 _COMPANY = re.compile(r"\b(?:company|its|firm|corporate|management|balance\s+sheet)\b", re.I)
 
 # Written like a ticker, but not one an account can hold.
-_NO_TICKER = frozenset({
+NO_TICKER = frozenset({
     "AI", "US", "USA", "UK", "EU", "UN", "USD", "EUR", "GBP", "JPY", "CAD", "AUD", "CNY", "ETF", "ETFS", "CEO", "CFO",
     "GPU", "GPUS", "CPU", "CPUS", "HBM", "EV", "EVS", "IT", "REIT", "REITS", "SPAC", "ADR", "IPO", "RSI", "MACD", "ATR",
-    "SMA", "EMA", "YTD", "FY", "EPS", "PE", "FCF", "ESG", "AUM", "SEC", "GAAP", "LEAPS", "NO", "ANY", "AN", "THE", "AND",
+    "SMA", "EMA", "YTD", "FY", "EPS", "PE", "FCF", "ESG", "AUM", "SEC", "GAAP", "LEAPS", "FINAL", "NEW", "NO", "ANY", "AN", "THE", "AND",
     "OR", "IN", "AT",
 })
 
@@ -69,6 +69,9 @@ class _Account:
             (True, rf"\bcash\s+available{_ARE}{_SUM}"),
             (True, rf"{_OWN}\s+{_SUM}\s+(?:(?:in|of)\s+)?(?:(?:available|free)\s+)?cash\b"),
             (True, rf"{_HOLDER}{_HOLD}(?:about\s+|roughly\s+|~)?{_SUM}\s+(?:(?:in|of)\s+)?(?:(?:available|free)\s+)?cash\b"),
+            (True, rf"(?:{_OWN}\s+|^\W*+)(?:(?:available|current|total)\s+)*+buying\s+power{_ARE}{_SUM}"),
+            (True, rf"{_HOLDER}{_HOLD}(?:about\s+|roughly\s+|~)?{_SUM}\s+(?:(?:in|of)\s+(?:available\s+)?buying\s+power|to\s+(?:invest|deploy|spend))\b"),
+            (False, rf"\bbuying\s+power{_ARE}{_SUM}"),
             (False, rf"\bcash\s+(?:balance|position|on\s+hand){_ARE}{_SUM}"),
             (False, rf"\bwith\s+(?:only\s+|just\s+|about\s+|roughly\s+)?{_SUM}\s+(?:in|of)\s+(?:(?:available|free)\s+)?cash\b"),
         )]
@@ -182,7 +185,7 @@ class _Account:
     def _shares(self, sentence: str) -> Iterator[Claim]:
         for m, worst in self._claims(sentence, self.shares):
             named = next((m[g] for g in ("t", "t2", "t3") if g in m.re.groupindex and m[g]), None)
-            if named in _NO_TICKER and not self.book.positions_in(named):
+            if named in NO_TICKER and not self.book.positions_in(named):
                 named = None
             ticker = named or self.ticker
             stated = float(m["n"].replace(",", ""))
@@ -204,7 +207,7 @@ class _Account:
                 continue
             for ticker in dict.fromkeys(self.named.findall(m["list"])):
                 held = bool(self.book.positions_in(ticker))
-                if held or ticker not in _NO_TICKER:
+                if held or ticker not in NO_TICKER:
                     yield Claim(OK if held else worst, m.span(), self._file(ticker), ("held", ticker))
         for m, worst in self._claims(sentence, [self.none_held]):
             ticker = m["t"] or m["t2"] or m["t3"] or self.ticker
@@ -220,7 +223,7 @@ class _Account:
                 if not re.search(rf"{_OWN}\s+(?:original\s+)?$", before, re.I):
                     continue
                 worst = WARN
-            names = [n for n in self.named.findall(before) if n not in _NO_TICKER or self.book.positions_in(n)]
+            names = [n for n in self.named.findall(before) if n not in NO_TICKER or self.book.positions_in(n)]
             ticker = names[-1] if names else self.ticker
             held = self.book.positions_in(ticker)
             priced = [p for p in held if p.average_price is not None]

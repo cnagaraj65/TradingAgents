@@ -117,6 +117,26 @@ def test_the_full_log_gives_the_same_verdict(name):
     assert worst(check_facts(log, LOGS[name], LIMITS)) == worst(rows_of(name))
 
 
+# The logs that have no lines in the fixture: only their prices are kept, so they are read where this machine has them.
+PRICES = json.loads((Path(__file__).parent / "fixtures" / "saved_log_prices.json").read_text(encoding="utf-8"))
+SAVED = {"old": ROOT.parent / "TradingAgents", "v071": ROOT, "live": ROOT.parents[1] / "live_check_DELL_2026-12-27"}
+
+
+@pytest.mark.parametrize("name, verdict", [
+    ("old AAOI 2026-04-10", "WARN"), ("old ADTN 2026-04-14", "OK"), ("old AEHR 2026-04-15", "WARN"),
+    ("old DELL 2026-05-09", "OK"), ("old MAC 2026-04-14", "WARN"), ("old MRVL 2026-04-14", "OK"),
+    ("old MRVL 2026-05-25", "OK"), ("v071 MRVL 2026-12-27", "OK"), ("live DELL 2026-12-27", "OK"),
+])
+def test_the_other_saved_logs_keep_their_verdict(name, verdict):
+    where, ticker, day = name.split()
+    path = SAVED[where] / "results" / ticker / "TradingAgentsStrategy_logs" / f"full_states_log_{day}.json"
+    if not path.exists():
+        pytest.skip("this machine does not have the log")
+    log = {"trade_date": day, "company_of_interest": ticker} | json.loads(path.read_text(encoding="utf-8"))
+    log.setdefault("trader_investment_plan", log.get("trader_investment_decision"))
+    assert worst(check_facts(log, PRICES[name], LIMITS)) == verdict
+
+
 # --- the rules, one by one -----------------------------------------------------
 
 FACTS = {
@@ -163,6 +183,74 @@ def test_a_stated_price(text, status):
     assert [r["status"] for r in rows] == [status]
     assert rows[0]["where"] == "Portfolio Manager" and rows[0]["claim"]
     assert "100.0" in rows[0]["actual"] and "2026-12-24" in rows[0]["source"] and "Test prices" in rows[0]["source"]
+
+
+def price_rows(text, **state):
+    return found(check(text, instrument_context="Company: Testwell Inc.", **state), "current price")
+
+
+@pytest.mark.parametrize("text", [
+    "TEST trades at {}.", "The stock closed at {}.", "Price: {}", "Spot is {}.",                   # the audit's four
+    "**Price:** ~{}", "| **Price** | {} |", "- Stock price: {}", "Closing price: {}", "Close: {}",
+    "Testwell closed at {}.", "Testwell Inc. shares trade at {}.", "TEST's stock trades at about {}.",
+    "The shares are at {}.", "The stock price is {}.", "The stock is {} today.", "TEST changes hands at {}.",
+    "TEST trades at {}, well above its average.", "Buy now, as TEST trades at {}.", "Valuation: TEST trades at {}.",
+    "TEST closed at {} on December 24.", "On 2026-12-24, the stock closed at {}.", "The spot price is {}.",
+    "Revenue is up 40%. The stock trades at {}.\n\nIts revenue, it says, is up.",
+])
+def test_a_plain_statement_of_the_price(text):
+    assert [r["status"] for r in price_rows(text.format("$450"))] == ["FAIL"]
+    assert [r["status"] for r in price_rows(text.format("$101"))] == ["OK"]
+    assert [r["status"] for r in price_rows(text.format("$104"))] == ["WARN"]       # the close of the day before
+
+
+def test_the_traders_prose_is_read_too():
+    rows = price_rows("Fine.", trader=proposal("Hold", "Demand is firm. TEST trades at $450."))
+    assert [(r["status"], r["where"]) for r in rows] == [("FAIL", "Trader")]
+
+
+@pytest.mark.parametrize("text", [
+    "The bear says TEST trades at $450.", "According to the bull, TEST trades at $450.", "It trades at $450.",
+    "With the stock at $450, the upside is thin.", "TEST closes at $450.", "After TEST closed at $450, buyers left.",
+    "AMD looks rich. The stock trades at $80.", "Broadcom is cheaper. The stock trades at $80.",
+    "TEST trades at 45.2 and that is high.", "TEST closed at $450 on Thursday.",
+    "| Price | $450 | $80 |", "### Peers\n- Price: $450", "It is not true that TEST trades at $450.",
+    "Our target stands, and the stock trades at $450.", "TEST trades at $450 above both averages.",
+])
+def test_an_unclear_statement_of_the_price_only_warns(text):
+    assert [r["status"] for r in price_rows(text)] == ["WARN"]
+
+
+@pytest.mark.parametrize("text", [
+    # targets and levels
+    "Price target: $450", "Target price: $450", "The price target is $450.", "Price: $450 target", "Stop price: $80",
+    "Entry Price: $80", "Fair value for TEST sits at $450.", "Support for the stock sits at $80.",
+    "We expect TEST trades at $450 by March.", "TEST trades at $450 by year-end.",
+    "**Bull case (30%):**\n- Margins recover\n- Stock price: $450", "### 12-month target\n\nPrice: $450",
+    "Implied price: $450", "Price: $450 (implied)", "The loss on TEST is $450.",
+    # past prices
+    "The stock closed at $80 on December 1.", "On December 1, the stock closed at $80.", "TEST traded at $80 in October.",
+    "Last month the stock closed at $80.", "TEST closed at $80 a year ago.", "The stock closed at $80 in 2024.",
+    "The stock was at $80.", "On Monday the stock closed at $80.", "Price (12-01): $80", "The stock closed at $80 (December 1).",
+    "In the spring of 2025 the stock closed at $80.",
+    # other companies
+    "AMD trades at $450.", "AMD closed at $450.", "AMD's stock trades at $450.", "AMD's price is $450.",
+    "Spot gold is $2,400.", "Gold's spot price is $2,400.", "The price of oil is $80.", "Broadcom closed at $450.",
+    # conditions
+    "If TEST trades at $450, sell.", "Trim once the stock closed at $450.", "If earnings miss, the stock trades at $80.",
+    "When TEST trades at $450, take profit.", "TEST trades at $450 if guidance holds.", "Would TEST be cheap if it trades at $80?",
+    # not a price
+    "TEST trades at 21.4 times earnings.", "TEST trades at $450 million.", "TEST trades at 10.4 forward earnings.",
+    "TEST trades around 18.5–19x consensus EPS.", "TEST is trading at 1.5-1.7x PEG.", "We just watched this stock trade at $59 in April.",
+    "The stock trades at a $40 discount to peers.", "TEST trades at $40 discount.", "TEST is $5 below its high.",
+])
+def test_what_is_no_plain_statement_of_the_price(text):
+    assert price_rows(text) == []
+
+
+def test_an_unclear_price_does_not_hide_a_clear_one():
+    rows = price_rows("Reduce at current levels (~$80). The stock trades at $80.")
+    assert [(r["status"], "trades at" in r["claim"]) for r in rows] == [("FAIL", True)]
 
 
 @pytest.mark.parametrize("text", [
@@ -276,6 +364,17 @@ def test_levels_read_from_prose_only_warn():
     ("Existing holders should trim 40% and lock in gains.", None),
     ("Limit it to 5% of portfolio.", None),
     ("Gross margin gains and cash flow support it.", None),
+    ("You have $90,000 in cash.", "FAIL"), ("You have about $90,000 of free cash.", "FAIL"),
+    ("Your $90,000 cash balance allows it.", "FAIL"), ("Your cash is $90,000.", "FAIL"),
+    ("Buying power is $90,000.", "FAIL"), ("Your buying power: $90,000", "FAIL"), ("You have $90,000 to invest.", "FAIL"),
+    ("You already hold TEST.", "FAIL"), ("You currently own AMD and TEST.", "FAIL"),
+    ("You hold TEST at these prices.", "WARN"),                 # may be the advice
+    ("With $90,000 in cash, go slowly.", "WARN"), ("The buying power is $90,000 today.", "WARN"),
+    ("MY FINAL POSITION", None),
+    ("If you have $90,000 in cash, buy.", None), ("After the sale you have $90,000 in cash.", None),
+    ("The trim leaves you $90,000 in cash.", None), ("Assume you have $90,000 in cash.", None),
+    ("The company has $90,000 in cash.", None), ("TSMC's buying power is $90,000.", None),
+    ("The buying power from one upgrade is small.", None), ("Consumer buying power is $4 trillion.", None),
 ])
 def test_a_claim_about_an_account_nobody_supplied(text, status):
     assert [r["status"] for r in found(check(text), "portfolio")] == ([status] if status else [])
@@ -533,6 +632,10 @@ def test_cash_and_shares_that_are_not_in_the_file():
     ("Available cash of $60.6 billion supports buybacks.", []),
     ("Deploy $2,500 of available cash.", []), ("That leaves remaining cash of $7,500.", []),
     ("Your cash allocation is 5%.", []),
+    ("Buying power is $90,000.", ["FAIL"]), ("Buying power is $10,000.", ["OK"]), ("Your buying power is $90,000.", ["FAIL"]),
+    ("You have $90,000 of buying power.", ["FAIL"]), ("You have $90,000 to invest.", ["FAIL"]),
+    ("| Buying power | $90,000 |", ["FAIL"]), ("After the sale, buying power is $12,000.", ["WARN"]),
+    ("The company's buying power is $90,000.", []), ("The available buying power is $90,000.", ["WARN"]),
     # shares
     ("You hold 50 shares.", ["OK"]), ("You currently own 50 NVDA shares.", ["OK"]),
     ("You hold 20 shares of AMD.", ["OK"]), ("You hold 25 shares of AMD.", ["FAIL"]),
