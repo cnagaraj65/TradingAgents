@@ -31,6 +31,11 @@ class Case:
     runs: list[dict]
     singles: list[dict]
 
+    @property
+    def single_verdict(self) -> list[str]:
+        """What Python's rules made of each single call: the counterpart of ``verdict``."""
+        return [record["rules_verdict"] for record in self.singles]
+
 
 def blockers(state: dict) -> list[str]:
     """Everything that stood between the agents' buy and a buy in the verdict; empty when nothing did."""

@@ -11,6 +11,9 @@ from stockai_eval.cases import NOT_EXPLAINED, Case, is_buy
 from tradingagents.agents import verdict as rules
 
 OUTPUTS = {"rating": "Agents' rating", "verdict": "Python verdict", "single": "Single call"}
+# Mark c compares like with like: a rating with a rating, and a verdict with a verdict.
+_COUNTERPART = {"rating": ("single", "the single call's rating"),
+                "verdict": ("single_verdict", "the single call's verdict after the same rules")}
 NO_CASES = "no cases with a buy, so there is no share"
 _VETO_RESULTS = (("Accepted", rules.ACCEPTED), ("Data conflicts", rules.CONFLICT), ("Warning only", rules.WARNING_ONLY),
                  ("Not accepted", rules.NOT_ACCEPTED), ("Could not be read", rules.UNREAD))
@@ -43,8 +46,8 @@ def stop_signs(cases: list[Case]) -> list[dict]:
     answers = [buy for case in cases for buy in _buys(case, "verdict")]
     add("b", "verdict", 20 * sum(answers) < len(answers), f"{sum(answers)} buys in {len(answers)} runs",
         f"{sum(answers) / len(answers):.1%}" if answers else "no cases")
-    for output in ("rating", "verdict"):
-        pairs = [pair for case in cases for pair in zip(_buys(case, output), _buys(case, "single"), strict=True)]
+    for output, (counterpart, _) in _COUNTERPART.items():
+        pairs = [pair for case in cases for pair in zip(_buys(case, output), _buys(case, counterpart), strict=True)]
         same, either, both = (sum(a == b for a, b in pairs), sum(a or b for a, b in pairs), sum(a and b for a, b in pairs))
         counts = f"{same} of {len(pairs)} pairs agree; " + (
             f"{both} of {either} pairs with a buy agree" if either else NO_CASES)
@@ -126,8 +129,8 @@ def report(cases: list[Case], dropped: list[dict], spent: float, dates: int, jud
     else:
         decision = "**No stop sign.** This does not approve Stage 3."
     meaning = {"a": "All repeats buy, of cases with a buy. Stop below 50%.", "b": "Verdict buys. Stop below 5%.",
-               "c": "Same as the single call. Stop above 90% and above 50%."}
-    rows = [(s["mark"], OUTPUTS[s["output"]], meaning[s["mark"]], s["counts"], s["share"],
+               "c": "Same buy or not buy as {}. Stop above 90% and above 50%."}
+    rows = [(s["mark"], OUTPUTS[s["output"]], meaning[s["mark"]].format(_COUNTERPART[s["output"]][1]), s["counts"], s["share"],
              "-" if not judge else "yes" if s["stop"] else "no") for s in signs]
     return "\n".join([
         *title, decision, "", *head, "## Stop signs", "",

@@ -148,7 +148,8 @@ def test_the_single_call_reads_what_repeat_one_read(lab):
     assert lab.model.prompts[0]["cache_control"] == {"type": "ephemeral"}
     record = lab.records("single-*")["AAA/single-1.json"]
     assert record["rating"] == "Buy" and record["levels"] == {"entry": 100.0, "stop": 95.0, "target": 115.0}
-    assert record["rules_verdict"] in ("Buy", "No trade", "REVIEW")
+    assert record["rules_verdict"] == "No trade"            # an entry at 100 is too far from the last close
+    assert load_cases(lab.root)[0][0].single_verdict == ["No trade"] * 3
 
 
 def test_a_run_that_crosses_midnight_is_dropped_and_listed(lab):

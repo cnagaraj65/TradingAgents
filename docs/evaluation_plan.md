@@ -43,9 +43,13 @@ true.** With so few cases they are rough stop signs, not proof, so the report sh
 |---|---|---|
 | a | Of the cases where at least one repeat says buy, all three say buy in **fewer than half** | Cases. The rating and the verdict are judged separately, and either one can stop the test. |
 | b | The Python verdict is a buy in **fewer than 5%** of cases | The average over the three repeats: fewer than 12 buys in 240 runs. At 5%, 1,040 cases give only about 52 buys, barely the minimum of 50. |
-| c | The full system and the single call agree on buy or not buy in **more than 90%** of cases, **and** in **more than half** of the cases where either says buy | Pairs: repeat 1 with single call 1, and so on, so 240 pairs. The rating and the verdict are judged separately, and either one can stop the test. |
+| c | The full system and the single call agree on buy or not buy in **more than 90%** of cases, **and** in **more than half** of the cases where either says buy | Pairs: repeat 1 with single call 1, and so on, so 240 pairs. Like is compared with like: the agents' rating with the single call's rating, and the Python verdict with the single call's verdict after the same Python rules (`rules_verdict`). Both are shown, and either one can stop the test. |
 
 - Exactly half, exactly 5% and exactly 90% do not stop the test.
+- For mark c, the single call's own entry, stop and target go through the same trend, stop, reward-to-risk and earnings rules.
+  It has no debate agents and no fact check, so vetoes and fact checks affect only the full system's verdict.
+- Mark c was corrected on 2026-12-27, before any evaluation run or result. It first compared the Python verdict with the single
+  call's plain rating, which would have counted the effect of the rules as a difference between the systems.
 - If a share has no cases to count, it is shown as "no cases" and cannot stop the test. If nothing is ever a buy, mark b stops it.
 - **No price outcome is looked at in Stage 2.** The report is built without any outcome code, and the scorer is
   a separate command that refuses to run before the last window closes. Four weekly dates also end before the

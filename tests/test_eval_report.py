@@ -14,9 +14,9 @@ pytestmark = pytest.mark.unit
 B, H, N = "Buy", "Hold", "No trade"
 
 
-def case(rating=(H, H, H), verdict=None, single=(H, H, H), n=0, date="2027-01-15", runs=None):
+def case(rating=(H, H, H), verdict=None, single=(H, H, H), single_verdict=None, n=0, date="2027-01-15", runs=None):
     return Case(date=date, ticker=f"T{n}", trend=True, rating=list(rating), verdict=list(verdict or rating),
-                single=list(single), runs=runs or [{} for _ in rating], singles=[{} for _ in single])
+                single=list(single), runs=runs or [{} for _ in rating], singles=[{"rules_verdict": v} for v in single_verdict or single])
 
 
 def cases(*groups):
@@ -68,6 +68,32 @@ def test_mark_c_needs_both_halves():
     assert found["counts"] == "228 of 240 pairs agree; 18 of 30 pairs with a buy agree"
     # 72 of 80 agree: exactly 90% does not stop it.
     assert sign(stop_signs(cases((20, same), (8, only_single), (52, {}))), "c", "rating")["stop"] is False
+
+
+def test_mark_c_compares_the_rating_with_the_rating_and_the_verdict_with_the_verdict():
+    """Both say buy and Python's rules block both: the same twice, not a disagreement about the verdict."""
+    blocked = {"rating": (B, B, B), "verdict": (N, N, N), "single": (B, B, B), "single_verdict": (N, N, N)}
+    passed = {"rating": (B, B, B), "single": (B, B, B)}
+    found = stop_signs(cases((20, blocked), (10, passed), (50, {})))
+    assert sign(found, "c", "rating")["counts"] == "240 of 240 pairs agree; 90 of 90 pairs with a buy agree"
+    assert sign(found, "c", "verdict")["counts"] == "240 of 240 pairs agree; 30 of 30 pairs with a buy agree"
+    assert sign(found, "c", "rating")["stop"] is True and sign(found, "c", "verdict")["stop"] is True
+
+
+def test_one_comparison_of_mark_c_can_stop_without_the_other():
+    # The same ratings, but the rules let only the single call's buys through.
+    split = {"rating": (B, B, B), "verdict": (N, N, N), "single": (B, B, B), "single_verdict": (B, B, B)}
+    found = stop_signs(cases((20, split), (60, {})))
+    assert sign(found, "c", "rating")["stop"] is True and sign(found, "c", "verdict")["stop"] is False
+    assert sign(found, "c", "verdict")["counts"] == "180 of 240 pairs agree; 0 of 60 pairs with a buy agree"
+
+
+def test_the_report_shows_both_comparisons_of_mark_c_and_names_them():
+    text = report(full_stage(rating=(B, B, B), single_verdict=(N, N, N)), [], spent=1, dates=4)
+    rows = [line for line in text.splitlines() if line.startswith("| c |")]
+    assert len(rows) == 2
+    assert "Agents' rating" in rows[0] and "the single call's rating" in rows[0]
+    assert "Python verdict" in rows[1] and "the single call's verdict after the same rules" in rows[1]
 
 
 def test_repeat_one_is_paired_with_single_call_one():
