@@ -9,6 +9,7 @@ from tradingagents.dataflows.date_window import (
 )
 from tradingagents.dataflows.errors import VendorUnavailableError
 from tradingagents.dataflows.net import vendor_reachable
+from tradingagents.dataflows.recording import recorded
 from tradingagents.dataflows.symbols import normalize_symbol
 from tradingagents.dataflows.vendors.yahoo.common import (
     YAHOO_HOST,
@@ -166,11 +167,13 @@ def get_insider_transactions(
     return f"# Insider Transactions data for {canonical}\n" + data.to_csv()
 
 
+@recorded("profile")
 def get_company_profile(ticker: str) -> dict:
     """Yahoo's current profile for ``ticker``: name, sector, industry and the like."""
     return yf_retry(lambda: yf.Ticker(normalize_symbol(ticker)).info) or {}
 
 
+@recorded("earnings")
 def get_earnings_dates(ticker: str) -> list[str]:
     """The earnings dates in Yahoo's present calendar for ``ticker``, as YYYY-MM-DD."""
     calendar = yf_retry(lambda: yf.Ticker(normalize_symbol(ticker)).calendar) or {}

@@ -172,8 +172,8 @@ answer, the share where all three agree on buy or not buy, and Fleiss' kappa.
 - **`holding_period_days` is set to 21**, not the default of 5. The package supports one period per run, so
   a separate scorer calculates both periods from prices. The package's own scores are rounded to 0.1 point
   and leave out costs.
-- **A stock that is delisted during the window** exits at its last close and the money goes back to SPY. It is listed. A
-  missing price without a delisting date is reported as missing and the case is dropped.
+- **A stock that is delisted during the window** exits at its last close and the money goes back to SPY. It is listed. Polygon
+  may date a delisting up to seven days after the last trade. A missing price without a delisting date is reported as missing and the case is dropped.
 - LLM cost is reported separately in dollars. It is not taken off the returns, because its effect depends
   on account size.
 - Not tested: the agents' own entry, stop and target levels as a trade plan, and position size.
@@ -312,6 +312,21 @@ Sent to `claude-sonnet-5-6` at its default effort, as in the full system, with s
 > {tool outputs}
 
 Fields: `rating`, `entry`, `stop`, `target`, `reasons`.
+
+## Appendix: commands
+
+From the project folder, in the `tradingagents` environment. Only `run --spend` makes paid calls, and Stage 3 is not
+built into it.
+
+| Command | What it does |
+|---|---|
+| `python -m stockai_eval run --stage pilot` | Shows the calls, the cost and the cap. Runs nothing. |
+| `python -m stockai_eval run --stage pilot --spend` | Logs the pilot, 30 minutes or more after the market closes. |
+| `python -m stockai_eval run --stage 2 --spend` | Logs one Stage 2 date, on the last trading day of a week. |
+| `python -m stockai_eval check --stage 2` | Agreement, blocked buys, dropped cases and cost. No outcomes. |
+| `python -m stockai_eval score` | The final result. Refuses before the last window closes. |
+
+Everything is written under `evaluation_runs/`, which git ignores.
 
 ## Appendix: supporting scripts
 

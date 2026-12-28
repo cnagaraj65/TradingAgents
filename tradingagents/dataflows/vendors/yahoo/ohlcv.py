@@ -8,6 +8,7 @@ import yfinance as yf
 from tradingagents.dataflows.config import get_config
 from tradingagents.dataflows.errors import NoMarketDataError
 from tradingagents.dataflows.files import replace_file
+from tradingagents.dataflows.recording import fetch
 from tradingagents.dataflows.symbols import normalize_symbol, safe_ticker_component
 from tradingagents.dataflows.vendors.yahoo.common import raise_for_empty, yf_retry
 
@@ -264,7 +265,7 @@ def cached_ohlcv(
 
     if data is None:
         # Only cache real data: an empty answer raised in ``download``.
-        data = download(start_str, end_str)
+        data = fetch("bars", [source, canonical, start_str, end_str], lambda: download(start_str, end_str))
         replace_file(data_file, lambda temp: data.to_csv(temp, index=False, encoding="utf-8"))
 
     data = _ensure_date_column(data)

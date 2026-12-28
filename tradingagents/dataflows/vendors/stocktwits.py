@@ -23,6 +23,7 @@ from datetime import datetime
 from urllib.request import Request, urlopen
 
 from tradingagents.dataflows.date_window import coverage_gap, in_window
+from tradingagents.dataflows.recording import recorded
 from tradingagents.dataflows.symbols import crypto_base
 
 logger = logging.getLogger(__name__)
@@ -71,6 +72,7 @@ def _stocktwits_symbol(ticker: str) -> str:
     return f"{base}.X" if base else ticker.strip().upper()
 
 
+@recorded("stocktwits", leave_out=("screen",))
 def fetch_stocktwits_messages(
     ticker: str,
     limit: int = 30,

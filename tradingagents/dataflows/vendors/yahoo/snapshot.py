@@ -18,6 +18,7 @@ from stockstats import wrap
 from tradingagents.dataflows.errors import NoMarketDataError
 from tradingagents.dataflows.history import is_cut, too_few_bars
 from tradingagents.dataflows.prices import load_ohlcv, source_lines
+from tradingagents.dataflows.recording import recorded
 from tradingagents.dataflows.symbols import normalize_symbol
 from tradingagents.dataflows.vendors.yahoo.common import price_text, volume_text
 
@@ -85,6 +86,7 @@ def latest_indicators(df: pd.DataFrame, names: Iterable[str] = DEFAULT_SNAPSHOT_
     return values
 
 
+@recorded("get_verified_market_snapshot")
 def build_verified_market_snapshot(
     symbol: str,
     as_of_date: str,
