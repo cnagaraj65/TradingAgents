@@ -14,6 +14,7 @@ from unittest import mock
 import pytest
 
 from tradingagents.dataflows.errors import NoMarketDataError
+from tradingagents.dataflows.splits import Split
 from tradingagents.dataflows.vendors import sec_edgar
 
 _REAL_FETCH = sec_edgar._fetch_json
@@ -56,6 +57,7 @@ FACTS = {
 def _no_network_or_cache(tmp_path, monkeypatch):
     monkeypatch.setattr(sec_edgar, "get_config", lambda: {"data_cache_dir": str(tmp_path)})
     monkeypatch.setattr(sec_edgar, "_fetch_json", lambda url: TICKER_MAP if "company_tickers" in url else FACTS)
+    monkeypatch.setattr(sec_edgar, "split_history", lambda ticker: [])
 
 
 @pytest.mark.unit
@@ -280,6 +282,8 @@ def test_a_recast_outside_the_annual_report_still_counts_from_its_filing(monkeyp
     ]}}}}}
     monkeypatch.setattr(sec_edgar, "_fetch_json",
                         lambda url: TICKER_MAP if "company_tickers" in url else facts)
+
+    monkeypatch.setattr(sec_edgar, "split_history", lambda ticker: [Split("2019-07-30", 8.0)])
 
     def eps(date):
         out = sec_edgar.get_income_statement("AAPL", "annual", date)

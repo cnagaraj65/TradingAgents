@@ -284,7 +284,7 @@ def test_the_record_holds_what_was_served(market):
         _stock(end="2026-12-15")        # an earlier read does not move the last bar back
     assert run.records == {"MDU": {
         "vendor": "polygon", "source": POLYGON, "adjustment": polygon.SOURCE["adjustment"],
-        "last_bar": "2026-12-24", "last_bar_final": True}}
+        "last_bar": "2026-12-24", "last_bar_final": True, "split_basis": TODAY}}
     json.dumps(run.records)
 
 

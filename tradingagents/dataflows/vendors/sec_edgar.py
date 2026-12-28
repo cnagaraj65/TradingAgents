@@ -8,7 +8,8 @@ figure that was later restated is not what investors saw at the time.
 EDGAR reports every fact with the date it was filed, so a run dated ``as_of_date``
 serves exactly what was on file by then, restatements included at the vintage
 that was current: Apple's 2008 total assets read 39.6B until the 2010 amendment
-restated them to 36.2B.
+restated them to 36.2B. Only share counts and per-share figures are not left as
+filed: they are put on the shares of the run's date, as its prices are.
 
 Access needs no key or account, only a User-Agent identifying the caller, which
 SEC requires and refuses requests without. US filers only: anything absent from
@@ -22,6 +23,7 @@ import logging
 import math
 import os
 import time
+from collections.abc import Callable
 from datetime import date, datetime
 from pathlib import Path
 
@@ -29,8 +31,11 @@ import requests
 
 from tradingagents import __version__
 from tradingagents.dataflows.config import get_config
-from tradingagents.dataflows.errors import NoMarketDataError, VendorUnavailableError
+from tradingagents.dataflows.errors import NoMarketDataError, VendorError, VendorUnavailableError
 from tradingagents.dataflows.files import replace_file
+from tradingagents.dataflows.prices import split_basis, split_history
+from tradingagents.dataflows.splits import ShareFigures, is_share_unit
+from tradingagents.dataflows.vendors.yahoo.common import price_text
 
 logger = logging.getLogger(__name__)
 
@@ -62,6 +67,8 @@ _STATEMENTS: dict[str, list[tuple[str, tuple[str, ...]]]] = {
         ("Operating Income", ("OperatingIncomeLoss",)),
         ("Net Income", ("NetIncomeLoss",)),
         ("Diluted EPS", ("EarningsPerShareDiluted",)),
+        ("Diluted Shares", ("WeightedAverageNumberOfDilutedSharesOutstanding",)),
+        ("Dividends per Share", ("CommonStockDividendsPerShareDeclared", "CommonStockDividendsPerShareCashPaid")),
     ],
     "cashflow": [
         ("Operating Cash Flow", ("NetCashProvidedByUsedInOperatingActivities",
@@ -72,6 +79,11 @@ _STATEMENTS: dict[str, list[tuple[str, tuple[str, ...]]]] = {
                                  "PaymentsToAcquireProductiveAssets")),
     ],
 }
+
+# The figures that change with a split; together they show which splits a filing counts.
+_SHARE_TAGS = ("EarningsPerShareDiluted", "EarningsPerShareBasic",
+               "WeightedAverageNumberOfDilutedSharesOutstanding", "WeightedAverageNumberOfSharesOutstandingBasic",
+               "CommonStockDividendsPerShareDeclared", "CommonStockDividendsPerShareCashPaid")
 
 # A statement's figures cover a span: a quarter is about 90 days, a year about
 # 365. One filing reports both the quarter and the year to date under the same
@@ -152,7 +164,8 @@ def _span_index(fact: dict, spans: tuple[tuple[int, int], ...]) -> int | None:
 
 
 def _as_of(facts: dict, tags: tuple[str, ...], as_of_date: str, spans: tuple[tuple[int, int], ...],
-           forms: tuple[str, ...] = ()) -> tuple[dict, str]:
+           forms: tuple[str, ...] = (),
+           restate: Callable[[str, dict], float | None] = lambda unit, fact: fact["val"]) -> tuple[dict, str]:
     """({(period end, span index): value}, unit) for the tags the filer reports, as known then.
 
     A period reported more than once takes its latest filing on or before the
@@ -160,7 +173,8 @@ def _as_of(facts: dict, tags: tuple[str, ...], as_of_date: str, spans: tuple[tup
     unit comes from the filing: most lines are USD, earnings per share are
     USD/shares, and scaling those alike would print a real figure as zero. A
     duration fact (revenue, cash flow) must cover one of ``spans``; an instant
-    fact (a balance) has no span and serves any.
+    fact (a balance) has no span and serves any. ``restate`` gives the value to
+    serve for a fact, or None to withhold it.
     """
     values: dict[tuple[str, int], float] = {}
     chosen_unit = "USD"
@@ -172,6 +186,8 @@ def _as_of(facts: dict, tags: tuple[str, ...], as_of_date: str, spans: tuple[tup
             latest: dict[tuple[str, int], dict] = {}
             covered: set[tuple[str, int]] = set()   # periods a filing of ``forms`` reports
             for fact in unit_values:
+                if tag in _SHARE_TAGS and "start" not in fact:
+                    continue    # a dividend under the day it was declared, beside the period's total
                 index = _span_index(fact, spans)
                 key = (fact["end"], index)
                 if fact["filed"] > as_of_date or index is None or key in values:
@@ -184,8 +200,20 @@ def _as_of(facts: dict, tags: tuple[str, ...], as_of_date: str, spans: tuple[tup
             latest = {key: fact for key, fact in latest.items() if key in covered}
             if latest:
                 chosen_unit = unit
-                values.update({key: fact["val"] for key, fact in latest.items()})
+                values.update({key: restate(unit, fact) for key, fact in latest.items()})
     return dict(sorted(values.items())), chosen_unit
+
+
+def _share_figures(us_gaap: dict, ticker: str, as_of_date: str) -> tuple[Callable, Callable]:
+    """(how to restate a fact for ``_as_of``, what to say of it once that is done)."""
+    basis = split_basis(as_of_date)
+    try:
+        figures = ShareFigures(us_gaap, _SHARE_TAGS, split_history(ticker), as_of_date, basis)
+    except VendorError as exc:
+        reason = f"Share counts and per-share figures are withheld: the split history is unavailable ({exc}), " \
+                 "so which shares they are on is not known"
+        return lambda unit, fact: None if is_share_unit(unit) else fact["val"], lambda: [reason]
+    return figures.restate, figures.notes
 
 
 def _statement(kind: str, ticker: str, freq: str, as_of_date: str, title: str) -> str:
@@ -206,7 +234,11 @@ def _statement(kind: str, ticker: str, freq: str, as_of_date: str, title: str) -
     else:
         spans, names = (_SPANS["annual"],), [""]
     forms = () if quarterly else _ANNUAL_FORMS
-    lines = {label: _as_of(us_gaap, tags, as_of_date, spans, forms) for label, tags in _STATEMENTS[kind]}
+    if any(tag in us_gaap for _, tags in _STATEMENTS[kind] for tag in tags if tag in _SHARE_TAGS):
+        restate, share_notes = _share_figures(us_gaap, ticker, as_of_date)
+    else:
+        restate, share_notes = (lambda unit, fact: fact["val"]), list
+    lines = {label: _as_of(us_gaap, tags, as_of_date, spans, forms, restate) for label, tags in _STATEMENTS[kind]}
     # Each row takes the shortest span it reports for a period, and a column
     # holds one span of one period, so a row filed only to date keeps its figure
     # beside a row filed by quarter.
@@ -222,25 +254,30 @@ def _statement(kind: str, ticker: str, freq: str, as_of_date: str, title: str) -
     header = (
         f"# {title} for {ticker.upper()} ({freq}), USD in millions unless the column says otherwise\n"
         f"# SEC EDGAR facts filed on or before {as_of_date}, at the values filed then\n"
+        + "".join(f"# {note}\n" for note in share_notes())
         + (f"# Not tagged by this filer: {', '.join(untagged)}\n" if untagged else "")
         + "\n"
     )
     # One row per period, so every figure sits beside its own date: across a
     # filer's whole history a row per line item ran to dozens of columns and was
     # read a column off (#1517).
-    rows = [",".join(["Period"] + [label if unit == "USD" else f"{label} ({unit})"
+    rows = [",".join(["Period"] + [label if unit == "USD" else f"{label} ({'millions' if unit == 'shares' else unit})"
                                    for label, (_, unit) in tagged.items()])]
     for end, index in periods:
         cells = []
         for label, (values, unit) in tagged.items():
-            value = values.get((end, index)) if chosen[label].get(end) == index else None
-            cells.append("" if value is None else _millions(value) if unit == "USD" else f"{value:.2f}")
+            if chosen[label].get(end) != index:
+                cells.append("")
+            elif (value := values[end, index]) is None:
+                cells.append("withheld")
+            else:
+                cells.append(_millions(value) if unit in ("USD", "shares") else price_text(value))
         rows.append(",".join([end + names[index]] + cells))
     return header + "\n".join(rows) + "\n"
 
 
 def _millions(value: float) -> str:
-    """USD in millions; under a million, three significant digits, so it is not printed as 0.
+    """USD or shares in millions; under a million, three significant digits, so it is not printed as 0.
 
     Plain numbers: a thousands separator would split the CSV field.
     """

@@ -299,7 +299,7 @@ See `tradingagents/default_config.py` for all configuration options.
 
 ### Fundamentals as filed
 
-US company statements come from SEC EDGAR, which records the date every figure was filed. A run dated in the past reads the statements exactly as they stood that day: a fiscal year that has ended but has not been filed yet is not served, and a figure restated later still reads as first reported. Apple's 2008 total assets were filed as $39.6B and restated to $36.2B in 2010, so a run dated in between reads $39.6B. EDGAR needs no account or API key.
+US company statements come from SEC EDGAR, which records the date every figure was filed. A run dated in the past reads the statements exactly as they stood that day: a fiscal year that has ended but has not been filed yet is not served, and a figure restated later still reads as first reported. Apple's 2008 total assets were filed as $39.6B and restated to $36.2B in 2010, so a run dated in between reads $39.6B. EDGAR needs no account or API key. Share counts, EPS and dividends per share are the exception: they are put on the run date's split basis, the one its prices use, and are withheld with the reason when the filings or the split history do not show which splits a figure counts.
 
 Other companies' statements come from Yahoo Finance, which dates a statement by the period it covers rather than by when it was published. A run dated today reads them; a run dated in the past is told they are withheld, since Yahoo cannot say which figures were public by then.
 
@@ -344,7 +344,7 @@ Prices, indicators and the verified snapshot read one source per run: the first 
 
 Limits to know when reading the prices:
 
-- **Past prices are restated for later splits.** A price for a past date is adjusted for every split up to the download, so it can differ from the price traded that day. This holds for both vendors. Yahoo's are also restated for dividends and Polygon's are not, so the two differ before an ex-dividend date.
+- **Prices are on the run date's split basis.** Vendors restate past prices for every split up to the download; the splits after the run date are taken out again, and every output names the basis. If the split history is unavailable, the prices are marked so and per-share figures are withheld. Yahoo's prices are also restated for dividends up to the download and Polygon's are not, so the two differ before an ex-dividend date.
 - **A reused ticker may mix companies.** Bars belong to a ticker, not to a company, so one series can hold the bars of two companies that used the same ticker.
 - At most five years of history are read, ending today.
 

@@ -5,6 +5,9 @@ splits only), so a report that mixed two would contradict itself. The first vend
 in the ``core_stock_apis`` order to serve a symbol is kept for the rest of the run.
 If it fails later the prices are unavailable; no other vendor takes over.
 
+Every price is on the shares of the run's date. Vendors restate past prices for each split up to
+the download, so the splits after that date are taken out again (``split_basis``).
+
 The choice belongs to a run, never to a graph: a graph is reused for many tickers
 and dates. ``price_run`` opens one, and LangGraph carries it into tool calls.
 """
@@ -23,10 +26,13 @@ import pandas as pd
 from tradingagents.dataflows.config import get_config
 from tradingagents.dataflows.errors import (
     NoMarketDataError,
+    VendorError,
     VendorNotConfiguredError,
     VendorUnavailableError,
 )
 from tradingagents.dataflows.files import replace_file
+from tradingagents.dataflows.recording import fetch
+from tradingagents.dataflows.splits import Split, new_for_old
 from tradingagents.dataflows.symbols import normalize_symbol, safe_ticker_component
 from tradingagents.dataflows.vendors import polygon
 from tradingagents.dataflows.vendors.yahoo import ohlcv as yahoo
@@ -42,10 +48,12 @@ class PriceRun:
     """Which vendor served each symbol in one run, and what it served.
 
     With a ``path`` the choice is also kept on disk, for the run to resume with.
+    ``as_of`` is the run's date, whose shares every price and per-share figure is on.
     """
 
-    def __init__(self, path: Path | None = None):
+    def __init__(self, path: Path | None = None, as_of: str | None = None):
         self.path = path
+        self.as_of = as_of
         self.choosing = threading.Lock()    # held while a symbol has no vendor yet
         self.records: dict[str, dict] = {}
         self.loaded: dict[tuple[str, str], pd.DataFrame] = {}   # (symbol, date): the latest bars served, as reported
@@ -75,9 +83,9 @@ def enter_price_run(run: PriceRun) -> None:
 
 
 @contextmanager
-def price_run(path: Path | None = None) -> Iterator[PriceRun]:
+def price_run(path: Path | None = None, as_of: str | None = None) -> Iterator[PriceRun]:
     """One run's price source, chosen inside the block and forgotten after it."""
-    run = PriceRun(path)
+    run = PriceRun(path, as_of)
     token = _run.set(run)
     try:
         yield run
@@ -97,8 +105,91 @@ def _chain() -> list[str]:
     return [v for v in names if v in _VENDORS] or ["yfinance"]
 
 
-def _load(vendors: list[str], symbol: str, canonical: str, as_of_date: str, fill_gaps: bool) -> pd.DataFrame:
-    """Rows from the first vendor to serve them.
+def split_basis(as_of_date: str) -> str:
+    """The date whose shares a read up to ``as_of_date`` is on: the run's, else the read's own.
+
+    A tool may read an earlier window than the run's; its prices must still agree with the rest.
+    """
+    run = _run.get()
+    return (run.as_of if run else None) or as_of_date
+
+
+def split_history(symbol: str) -> list[Split]:
+    """Every split on record for ``symbol``, from the vendor of the run's prices, oldest first.
+
+    Raises VendorError when there is none to be had. A run whose prices could not be put on its
+    date's shares gets none later either: per-share figures would then be on others than the prices.
+    """
+    canonical = safe_ticker_component(normalize_symbol(symbol))
+    run = _run.get()
+    served = run.records.get(canonical, {}) if run else {}
+    if problem := served.get("split_problem"):
+        raise VendorUnavailableError(problem)
+    failure = None
+    for name in [served["vendor"]] if served else _chain():
+        try:
+            found = _splits(name, symbol, canonical)
+        except VendorError as exc:
+            # A vendor that could not answer outranks another's "no data", as in ``_load``.
+            if failure is None or isinstance(exc, VendorUnavailableError):
+                failure = exc
+        else:
+            return _settled(found)
+    raise failure
+
+
+def _splits(name: str, symbol: str, canonical: str) -> list[Split]:
+    today = f"{pd.Timestamp.today():%Y-%m-%d}"
+    path = Path(get_config()["data_cache_dir"]) / f"{canonical}-{name}-splits.json"
+    try:
+        kept = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        kept = {}
+    if kept.get("asked") != today:
+        found = fetch("splits", [name, canonical, today], lambda: _VENDORS[name].load_splits(symbol))
+        kept = {"asked": today, "splits": found}
+        path.parent.mkdir(parents=True, exist_ok=True)
+        replace_file(path, lambda temp: Path(temp).write_text(json.dumps(kept), encoding="utf-8"))
+    return sorted((Split(day, ratio) for day, ratio in kept["splits"]), key=lambda s: s.day)
+
+
+def _settled(splits: list[Split]) -> list[Split]:
+    """``splits``, refused on the day of one: a vendor restates its data at a time of that day it does not give."""
+    if any(s.day == f"{pd.Timestamp.today():%Y-%m-%d}" for s in splits):
+        raise VendorUnavailableError("it is changing today, and whether the vendor has restated its data is not known")
+    return splits
+
+
+def _put_on_basis(data: pd.DataFrame, symbol: str, canonical: str, basis: str, known: dict | None) -> pd.DataFrame:
+    """``data`` on the shares of ``basis``, or as downloaded and marked so when the splits are not known.
+
+    ``known`` is what the run served before: it does not go from one basis to another.
+    """
+    served = data.attrs["prices"]
+    today = f"{pd.Timestamp.today():%Y-%m-%d}"
+    problem = known.get("split_problem") if known else None
+    if basis < today and problem is None:
+        try:
+            later = [s for s in _settled(_splits(served["vendor"], symbol, canonical)) if basis < s.day <= today]
+        except VendorError as exc:
+            if known:
+                raise VendorUnavailableError(f"the split history this run's prices need is unavailable now: {exc}") from exc
+            problem = str(exc)
+        else:
+            if later:
+                ratio = new_for_old(later)
+                for column in ("Open", "High", "Low", "Close"):
+                    data[column] = data[column] * ratio
+                data["Volume"] = data["Volume"] / ratio
+    served["split_basis"] = basis if problem is None else None
+    if problem is not None:
+        served["split_problem"] = problem
+    return data
+
+
+def _load(vendors: list[str], symbol: str, canonical: str, as_of_date: str, fill_gaps: bool,
+          known: dict | None = None) -> pd.DataFrame:
+    """Rows from the first vendor to serve them, on the shares of ``split_basis``.
 
     When none does, the errors rank as they do in ``router.route_to_vendor``: a
     vendor that could not answer outranks another's "no data".
@@ -126,7 +217,7 @@ def _load(vendors: list[str], symbol: str, canonical: str, as_of_date: str, fill
                 "last_bar": f"{data['Date'].iloc[-1]:%Y-%m-%d}",
                 "last_bar_final": data.attrs.pop("last_bar_final"),
             }
-            return data
+            return _put_on_basis(data, symbol, canonical, split_basis(as_of_date), known)
     if unavailable:
         raise VendorUnavailableError("; ".join(unavailable))
     raise no_data or not_configured
@@ -164,7 +255,7 @@ def _load_in_run(run: PriceRun, symbol: str, canonical: str, as_of_date: str, fi
                 run.record(canonical, data.attrs["prices"])
                 return data
     try:
-        data = _load([run.vendor(canonical)], symbol, canonical, as_of_date, fill_gaps)
+        data = _load([run.vendor(canonical)], symbol, canonical, as_of_date, fill_gaps, run.records[canonical])
     except VendorUnavailableError as exc:
         raise VendorUnavailableError(
             f"{run.records[canonical]['source']} served this run's prices and is kept for all of it, "
@@ -176,11 +267,17 @@ def _load_in_run(run: PriceRun, symbol: str, canonical: str, as_of_date: str, fi
 
 
 def source_lines(data: pd.DataFrame) -> list[str]:
-    """Who served ``data``, how it is adjusted, and whether its last bar is final."""
+    """Who served ``data``, how it is adjusted, on which shares, and whether its last bar is final."""
     served = data.attrs.get("prices")
     if served is None:
         return ["Price source: not recorded"]
     lines = [f"Price source: {served['source']}, {served['adjustment']}"]
+    if served["split_basis"]:
+        lines.append(f"Split basis: {served['split_basis']}. Prices and volumes count every split up to that date "
+                     "and none after it")
+    else:
+        lines.append(f"Split basis: NOT KNOWN. The split history is unavailable ({served['split_problem']}), so these "
+                     "prices may count splits from after the date. Do not set them against per-share figures")
     if not served["last_bar_final"]:
         lines.append(f"The {served['last_bar']} bar is NOT FINAL: its session had not closed when it was "
                      "downloaded. Its close is the latest price, not a closing price, and will change.")

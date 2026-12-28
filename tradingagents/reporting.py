@@ -67,6 +67,8 @@ def price_data_text(final_state: dict) -> str | None:
     return "; ".join(
         f"{symbol} from {p['source']}, {p['adjustment']}, last bar {p['last_bar']}"
         + ("" if p["last_bar_final"] else " (not final)")
+        # A run logged before the basis was recorded does not say.
+        + ("" if "split_basis" not in p else f", split basis {p['split_basis'] or 'not known'}")
         for symbol, p in served.items()
     ) or "no source recorded"
 

@@ -6,7 +6,7 @@ import pandas as pd
 import yfinance as yf
 
 from tradingagents.dataflows.config import get_config
-from tradingagents.dataflows.errors import NoMarketDataError
+from tradingagents.dataflows.errors import NoMarketDataError, VendorUnavailableError
 from tradingagents.dataflows.files import replace_file
 from tradingagents.dataflows.recording import fetch
 from tradingagents.dataflows.symbols import normalize_symbol, safe_ticker_component
@@ -204,6 +204,17 @@ def load_ohlcv(symbol: str, as_of_date: str, fill_gaps: bool = True) -> pd.DataF
         return downloaded
 
     return cached_ohlcv(symbol, canonical, as_of_date, "YFin", download, fill_gaps)
+
+
+def load_splits(symbol: str) -> list[list]:
+    """Every split on record as [first day on the new shares, new shares for one old]."""
+    canonical = normalize_symbol(symbol)
+    history = yf_retry(lambda: yf.Ticker(canonical).history(period="max", auto_adjust=False, actions=True))
+    # Without a split the column is there and holds zeros.
+    if history is None or history.empty or "Stock Splits" not in history:
+        raise VendorUnavailableError("Yahoo Finance gave no split history")
+    found = history["Stock Splits"]
+    return [[f"{_local_midnight(day):%Y-%m-%d}", float(ratio)] for day, ratio in found[found > 0].items()]
 
 
 def cached_ohlcv(

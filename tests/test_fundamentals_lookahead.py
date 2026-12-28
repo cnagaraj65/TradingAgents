@@ -111,6 +111,10 @@ class TestAlphaVantageHistoricalRun:
 
 @pytest.mark.unit
 class TestLiveRunUnchanged:
+    @pytest.fixture(autouse=True)
+    def _no_split(self, monkeypatch):
+        monkeypatch.setattr(yahoo_fundamentals, "split_history", lambda ticker: [])
+
     def test_yfinance_current_date_returns_the_full_profile(self):
         out = _yf(_TODAY)
         for value in _LEAKY:

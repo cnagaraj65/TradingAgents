@@ -1,15 +1,19 @@
+from datetime import date, timedelta
 from typing import Annotated
 
 import yfinance as yf
 
+from tradingagents.dataflows import date_window
 from tradingagents.dataflows.date_window import (
     withhold_live_profile,
     withhold_undated_statements,
     withhold_undisclosed_trades,
 )
-from tradingagents.dataflows.errors import VendorUnavailableError
+from tradingagents.dataflows.errors import VendorError, VendorUnavailableError
 from tradingagents.dataflows.net import vendor_reachable
+from tradingagents.dataflows.prices import split_history
 from tradingagents.dataflows.recording import recorded
+from tradingagents.dataflows.splits import Split, basis_note
 from tradingagents.dataflows.symbols import normalize_symbol
 from tradingagents.dataflows.vendors.yahoo.common import (
     YAHOO_HOST,
@@ -19,6 +23,27 @@ from tradingagents.dataflows.vendors.yahoo.common import (
 
 # Quote currencies Yahoo gives in a minor unit, and the main unit of each.
 _MAIN_UNIT = {"GBp": "GBP", "GBX": "GBP", "ZAc": "ZAR", "ILA": "ILS"}
+
+# What changes with a split: lines of the overview, and rows of a statement.
+_PER_SHARE = {"PE Ratio (TTM)", "Forward PE", "PEG Ratio", "Price to Book", "EPS (TTM)", "Forward EPS",
+              "Dividend Yield", "Book Value"}
+_SHARE_ROWS = r"EPS|Per Share|Average Shares|Shares Number|Share Issued"
+
+# The overview's figures cover the last twelve months.
+_OVERVIEW_DAYS = 365
+
+
+def _splits_to_date(ticker: str) -> tuple[list[Split], str]:
+    """(the splits up to today, "") or, when they are not known, ([], why)."""
+    try:
+        return [s for s in split_history(ticker) if s.day <= date_window.get_current_date()], ""
+    except VendorError as exc:
+        return [], f"the split history is unavailable ({exc}), so which shares they are on is not known"
+
+
+def _not_restated(splits: list[Split]) -> str:
+    return (f"Yahoo does not say whether figures from before the {', '.join(map(str, splits))} "
+            "have been restated for it")
 
 
 def get_fundamentals(
@@ -102,7 +127,19 @@ def get_fundamentals(
     if not lines:
         raise_for_empty(ticker, canonical, "fundamental fields")
 
-    return f"# Company Fundamentals for {canonical}\n\n" + "\n".join(lines)
+    note = ""
+    if any(label in _PER_SHARE and v is not None for label, v in fields):
+        splits, why = _splits_to_date(ticker)
+        since = f"{date.fromisoformat(date_window.get_current_date()) - timedelta(days=_OVERVIEW_DAYS)}"
+        if recent := [s for s in splits if s.day > since]:
+            why = _not_restated(recent)
+        if why:
+            lines = [f"{label}: {'withheld' if label in _PER_SHARE else v}" for label, v in fields if v is not None]
+            note = f"# Per-share figures are withheld: {why}\n"
+        else:
+            note = f"# {basis_note(date_window.get_current_date())}\n"
+
+    return f"# Company Fundamentals for {canonical}\n{note}\n" + "\n".join(lines)
 
 
 def _statement(ticker, freq, as_of_date, title, quarterly_attr, annual_attr) -> str:
@@ -116,7 +153,19 @@ def _statement(ticker, freq, as_of_date, title, quarterly_attr, annual_attr) -> 
     data = yf_retry(lambda: getattr(yf.Ticker(canonical), attr))
     if data is None or data.empty:
         raise_for_empty(ticker, canonical, f"{what} data")
-    return f"# {title} data for {canonical} ({freq})\n" + data.to_csv()
+    note = ""
+    share_rows = data.index.astype(str).str.contains(_SHARE_ROWS)
+    if share_rows.any():
+        # Yahoo dates a column by the period's end only, so one from before a split may be on either side of it.
+        splits, why = _splits_to_date(ticker)
+        before = [end for end in data.columns if why or any(f"{end:%Y-%m-%d}" < s.day for s in splits)]
+        note = f"# {basis_note(date_window.get_current_date())}\n"
+        if before:
+            data = data.astype(object)
+            data.loc[share_rows, before] = "withheld"
+            crossed = [s for s in splits if f"{min(before):%Y-%m-%d}" < s.day]
+            note += f"# Withheld where marked: {why or _not_restated(crossed)}\n"
+    return f"# {title} data for {canonical} ({freq})\n{note}" + data.to_csv()
 
 
 def get_balance_sheet(

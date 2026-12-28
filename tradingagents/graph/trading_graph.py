@@ -466,7 +466,7 @@ class TradingAgentsGraph:
                 if state is not None:
                     final_state.update(state)
         else:
-            with price_run(self._saved_prices(args)) as prices:
+            with price_run(self._saved_prices(args), str(trade_date)) as prices:
                 final_state = self.graph.invoke(graph_input, **args)
             final_state = {**final_state, "price_data": prices.records}
 
@@ -494,7 +494,9 @@ class TradingAgentsGraph:
         # when the process-wide config has changed since. Each step runs in the
         # run's context, so the caller keeps its own between steps.
         context = run_config_context(self.config)
-        prices = PriceRun(self._saved_prices(args))
+        # A resumed run has no input of its own; its checkpoint holds the date.
+        state = graph_input or self.graph.get_state(args["config"]).values
+        prices = PriceRun(self._saved_prices(args), state.get("trade_date"))
         context.run(enter_price_run, prices)
         stream = context.run(self.graph.stream, graph_input, subgraphs=True, **args)
         try:

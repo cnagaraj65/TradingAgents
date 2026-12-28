@@ -17,6 +17,7 @@ TODAY = "2026-09-26"
 
 def _fundamentals(info):
     with mock.patch.object(date_window, "get_current_date", return_value=TODAY), \
+         mock.patch.object(fundamentals, "split_history", lambda ticker: []), \
          mock.patch.object(fundamentals, "yf_retry", lambda fn: info):
         return fundamentals.get_fundamentals("AAPL", TODAY)
 

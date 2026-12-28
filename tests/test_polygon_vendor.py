@@ -51,8 +51,9 @@ def article(published: str | None, title: str = "Story"):
 class FakeClient:
     """Stands in for massive.RESTClient; records how it was built and asked."""
 
-    def __init__(self, bars=(), news=(), error=None):
+    def __init__(self, bars=(), news=(), error=None, splits=()):
         self.bars, self.news, self.error = bars, news, error
+        self.splits, self.splits_error, self.splits_asked = splits, None, 0
         self.keys, self.asked, self.articles_read = [], [], 0
 
     def __call__(self, api_key=None, **kwargs):
@@ -64,6 +65,12 @@ class FakeClient:
         if self.error:
             raise self.error
         yield from self.bars
+
+    def list_splits(self, **kwargs):
+        self.splits_asked += 1
+        if self.splits_error or self.error:
+            raise self.splits_error or self.error
+        yield from self.splits
 
     def list_ticker_news(self, **kwargs):
         self.asked.append(kwargs)

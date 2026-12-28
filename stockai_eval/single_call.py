@@ -14,8 +14,8 @@ PROMPT = (
     "Give an entry price, a stop price and a target price if you rate it Buy or Overweight. Give your reasons in at "
     "most 200 words. If data is missing, say so and do not guess it.")
 
-# Read by the program and not by an agent: the raw bars behind the tools, the identity lookup, the calendar.
-_NOT_SHOWN = {"bars", "profile", "earnings"}
+# Read by the program and not by an agent: the raw bars and splits behind the tools, the identity lookup, the calendar.
+_NOT_SHOWN = {"bars", "splits", "profile", "earnings"}
 
 
 class SingleCall(BaseModel):

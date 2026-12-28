@@ -5,9 +5,8 @@ through ``massive``, the renamed official client (``pip install ".[polygon]"``).
 
 Two limits of its prices, which hold for Yahoo's as well except where noted:
 
-- They are restated for every split up to the download, so a price for a past date
-  can differ from the one traded that day. Unlike Yahoo's, they are not restated
-  for dividends.
+- They are restated for every split up to the download; ``prices`` takes out the
+  splits after the run's date. Unlike Yahoo's, they are not restated for dividends.
 - A bar belongs to a ticker, not to a company. When a ticker has been reused, one
   series may hold bars of two companies.
 """
@@ -135,6 +134,13 @@ def load_ohlcv(symbol: str, as_of_date: str, fill_gaps: bool = True) -> pd.DataF
         })
 
     return cached_ohlcv(symbol, canonical, as_of_date, "Polygon", download, fill_gaps)
+
+
+def load_splits(symbol: str) -> list[list]:
+    """Every split on record as [first day on the new shares, new shares for one old]; may hold coming ones."""
+    ticker = _us_ticker(symbol, normalize_symbol(symbol))
+    return _ask(lambda client: [[s.execution_date, s.split_to / s.split_from]
+                                for s in client.list_splits(ticker=ticker, limit=1000)])
 
 
 def _published(article) -> datetime | None:
