@@ -63,6 +63,14 @@ _PAST = re.compile(rf"\b(?:was|were|had|hit|reached|peaked|bottomed|earlier|prev
                    rf"rose|fell|climbed|dropped|recovered|precedent|reflected|marked|preceded|drove|{_MONTH})\b", re.I)
 _CLAUSE = re.compile(r"[,;()]|\s[—–-]\s|\bbut\b", re.I)
 
+# --- a number beside the price that is not one ---------------------------------
+
+_MULTIPLE = r"(?:PEG|P/?[ESB]|EV(?:/\w+)?|ratio|multiples?)\b"
+_RATIO = re.compile(rf"\s*(?:of\s+(?:its|the|their|this|that|book|sales|fair)\b|(?:[—–-]+\s*)?\w+\s+times\b|times\b|"
+                    rf"(?:(?:forward|trailing|next|expected|year['’]s)\s+)*(?:earnings|sales|book|revenues?|EBITDA|cash\s+flow|{_MULTIPLE}))", re.I)
+_AWAY = re.compile(r"\s*(?:above|below|higher|lower|under|over|off|away|shy|short\s+of)\b", re.I)
+_A_PRICE_SAID = re.compile(r"\b(?:at|of|near)\b|[:|=(]", re.I)
+
 # --- a plain statement of the stock's price ------------------------------------
 # "TEST trades at $450", "Price: $450", "Spot is $450". ``_Checker._statement`` and
 # ``_label`` judge the words around it.
@@ -266,8 +274,8 @@ class _Checker:
                 for m in (m for p in patterns for m in p.finditer(sentence)):
                     if _IF.search(_clause_before(sentence, m.start())):
                         continue
-                    self._judge_price(where, _quote(sentence, *m.span()), _value(m[1]), _value(m[2]) if m[2] else None,
-                                      wrong if self._is_this_stock(sentence, m) else WARN)
+                    if most := self._as_price(sentence, m, 1, wrong if self._is_this_stock(sentence, m) else WARN):
+                        self._judge_price(where, _quote(sentence, *m.span()), _value(m[1]), _value(m[2]) if m[2] else None, most)
         for where, text in ((_TRADER, self.trader), (_MANAGER, self.decision)):
             lines = text.splitlines()
             for number, line in enumerate(lines):
@@ -276,8 +284,22 @@ class _Checker:
                     for m, wrong in self._plain_prices(sentence, before, lines[:number]):
                         level = m.re.groupindex["level"]
                         low, high = m[level + 1], m[level + 2]
-                        self._judge_price(where, _quote(sentence, *m.span()), _value(low), _value(high) if high else None, wrong)
+                        if most := self._as_price(sentence, m, level + 1, wrong):
+                            self._judge_price(where, _quote(sentence, *m.span()), _value(low), _value(high) if high else None, most)
                     before = sentence
+
+    def _as_price(self, sentence: str, m: re.Match, number: int, wrong: str) -> str | None:
+        """``wrong``, or WARN when the number may be a ratio or a distance, or None when it is one."""
+        said, after = sentence[m.start():m.start(number)], sentence[m.end():]
+        money = re.search(rf"{_SIGN}\s?$", said)
+        if not money and _RATIO.match(after):
+            return None         # "trading at 0.16 of its range"
+        if _AWAY.match(after) and not (money and _A_PRICE_SAID.search(said)):
+            # "The price is $5 below the average". One as large as a price may only lack its comma.
+            return None if _value(m[number]) < self.close / 2 else WARN
+        if not money and re.search(rf"\b{_MULTIPLE}", sentence[:m.start()], re.I):
+            return WARN
+        return wrong
 
     def _plain_prices(self, sentence: str, before: str, above: list[str]) -> Iterator[tuple[re.Match, str]]:
         """Each plain statement of this stock's price, and what it is if the price is wrong: FAIL, or WARN when unclear."""
@@ -304,9 +326,8 @@ class _Checker:
         if generic and not m["article"] and not linked and not m["at"]:
             return None         # "the oil price", "AMD shares"
         a_price = re.search(r"price|spot", m["subject"], re.I)
-        if m["is"] and (_BESIDE.match(after)
-                        or not a_price and not re.match(r"\s*(?:$|[.!]|(?:today|now|(?:per|a)\s+share)\b)", after)):
-            return None         # "TEST is $5 below its high"
+        if m["is"] and not a_price and not re.match(r"\s*(?:$|[.!]|(?:today|now|(?:per|a)\s+share)\b)", after):
+            return None         # "TEST is $5, or 5%, below its high"
         if m["at"]:             # "with the stock at $450"; "buy the stock at $450" is a plan
             return WARN if re.fullmatch(r"\W*with\s+", clause, re.I) and not _CONDITION.search(after) else None
         # "On December 1, the stock closed at": the date stands in a part of its own.

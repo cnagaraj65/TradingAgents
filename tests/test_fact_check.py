@@ -248,6 +248,60 @@ def test_what_is_no_plain_statement_of_the_price(text):
     assert price_rows(text) == []
 
 
+NVDA = {**FACTS, "closes": {"2026-12-23": 139.0, "2026-12-24": 141.83},
+        "indicators": {**FACTS["indicators"], "close_200_sma": 198.07}}
+
+
+def by_both(text):
+    """The rows of the Trader and of the Portfolio Manager, each writing ``text``."""
+    state = {"facts": NVDA, "company_of_interest": "NVDA", "instrument_context": "Company: NVIDIA Corp."}
+    return (check("Fine.", trader=proposal("Hold", text, entry=141.0, stop=130.0), **state),
+            check(text, trader=proposal("Hold", "Fine.", entry=141.0, stop=130.0), **state))
+
+
+@pytest.mark.parametrize("text", [
+    # a ratio
+    "NVDA is trading at 0.16 of its 52-week range.", "The current price is 0.72 of its 52-week high.",
+    "NVDA is trading at 0.16—six times below the threshold for fair valuation on a risk-adjusted basis.",
+    "NVDA is currently trading at 1.6 PEG.", "NVDA is trading at 24.5 forward earnings.", "NVDA is trading at 0.8 of book value.",
+    "Price: 0.72 of its 52-week high",
+    # a distance
+    "Current price is 0.434 above the middle band.", "Current price is 0.434 above the middle band (1.97% premium)",
+    "The current price is $5 below the 50-day average.", "The current price sits $5 above the band.",
+    "The current price is about $12.50 under its high.", "Price: 0.434 above the middle band",
+    "The stock price is $5 below the 50-day average.",
+])
+def test_a_ratio_or_a_distance_is_not_a_price(text):
+    for rows in by_both(text):
+        assert [r for r in bad(rows) if r[0] in ("current price", "direction")] == [] == found(rows, "current price")
+
+
+def test_an_average_is_checked_as_an_average_and_not_as_the_price():
+    for rows in by_both("The 200-day average is at $131."):
+        assert found(rows, "current price") == []
+        row, = found(rows, "indicator")
+        assert row["status"] == "WARN" and "198.07" in row["actual"]
+
+
+@pytest.mark.parametrize("text", [
+    "NVDA trades at $450.", "NVIDIA is trading at $120.50.", "Current price is $87.45, above the middle band.",
+    "The current price of $87.45 sits above the middle band.", "The current price is 87.45.", "Current price: $87.45 above the band",
+    "NVDA is currently trading at 87.45.", "NVDA is trading at $87.45, a PEG of 0.16.",
+])
+def test_a_false_price_beside_a_ratio_or_a_distance_still_fails(text):
+    for rows in by_both(text):
+        assert [r["status"] for r in found(rows, "current price")] == ["FAIL"]
+
+
+@pytest.mark.parametrize("text", [
+    "The current price is $87.45 above the middle band.",       # as large as a price: a comma may be missing
+    "Current price is 87.45 above the middle band.", "On a P/E of 30, NVDA is trading at 87.45.",
+])
+def test_what_may_be_a_price_or_a_distance_only_warns(text):
+    for rows in by_both(text):
+        assert [r["status"] for r in found(rows, "current price")] == ["WARN"]
+
+
 def test_an_unclear_price_does_not_hide_a_clear_one():
     rows = price_rows("Reduce at current levels (~$80). The stock trades at $80.")
     assert [(r["status"], "trades at" in r["claim"]) for r in rows] == [("FAIL", True)]
