@@ -76,9 +76,9 @@ def world(dates=52, edge=0.0, noise=0.05, seed=1, buy_all=False):
         for n in range(20):
             date, ticker, good = f"{day:%Y-%m-%d}", f"T{rng.integers(200):03d}_{n}", bool(rng.random() < 0.3)
             pick = "Buy" if good or buy_all else "Hold"
-            cases.append(Case(date, ticker, trend=bool(rng.random() < 0.4), rating=[pick] * 3, verdict=[pick] * 3,
-                              single=["Buy" if rng.random() < 0.4 else "Hold" for _ in range(3)],
-                              runs=[{}] * 3, singles=[{}] * 3))
+            trend, single = bool(rng.random() < 0.4), ["Buy" if rng.random() < 0.4 else "Hold" for _ in range(3)]
+            cases.append(Case(date, ticker, trend=trend, rating=[pick] * 3, verdict=[pick] * 3, single=single,
+                              runs=[{}] * 3, singles=[{"rules_verdict": answer} for answer in single]))
             found[date, ticker] = rng.normal(edge if good else 0, noise)
     return cases, found
 
@@ -87,7 +87,29 @@ def test_a_real_edge_passes_against_all_three():
     result = score.judge(*world(edge=0.06), dropped=[])
     assert result["verdict"]["outcome"] == "PASS"
     assert all(c["low"] > 0 for c in result["verdict"]["against"].values())
-    assert set(result["verdict"]["against"]) == {"SPY", "trend rule", "single call"}
+    assert set(result["rating"]["against"]) == {"SPY", "trend rule", "single call's rating"}
+    assert set(result["verdict"]["against"]) == {"SPY", "trend rule", "single call's verdict after the same rules"}
+
+
+def test_each_output_must_beat_its_own_counterpart():
+    """The single call's rules_verdict matches the verdict exactly; its plain rating is worthless."""
+    cases, found = world(edge=0.06)
+    for case in cases:
+        case.singles = [{"rules_verdict": answer} for answer in case.verdict]
+    result = score.judge(cases, found, dropped=[])
+    assert result["rating"]["outcome"] == "PASS"
+    assert result["verdict"]["outcome"] == "FAIL: not shown"
+    assert result["verdict"]["why"] == ["not shown to beat single call's verdict after the same rules"]
+
+
+def test_the_verdict_against_the_plain_rating_is_shown_and_decides_nothing():
+    cases, found = world(edge=0.06)
+    for case in cases:
+        case.single = list(case.verdict)            # the plain rating is as good as the verdict
+    result = score.judge(cases, found, dropped=[])
+    assert result["verdict"]["outcome"] == "PASS" and result["rating"]["outcome"] == "FAIL: not shown"
+    assert result["verdict"]["information"]["single call's rating"]["mean"] == pytest.approx(0)
+    assert result["rating"]["information"] == {}
 
 
 def test_a_worthless_system_fails_and_says_which_kind():
@@ -116,10 +138,13 @@ def test_too_few_buys_or_too_many_dropped_cases_fail_it():
 
 
 def test_the_cost_is_taken_off_each_buy_and_a_split_vote_is_a_part_of_one():
-    case = Case("2027-01-15", "A", True, ["Buy", "Hold", "Hold"], ["Hold"] * 3, ["Hold"] * 3, [{}] * 3, [{}] * 3)
+    case = Case("2027-01-15", "A", True, ["Buy", "Hold", "Hold"], ["Hold"] * 3, ["Hold"] * 3, [{}] * 3,
+                [{"rules_verdict": "Buy"}, {"rules_verdict": "No trade"}, {"rules_verdict": "REVIEW"}])
     values = score.arm_values([case], {("2027-01-15", "A"): 0.032}, cost=0.002)
     assert values["rating"][0] == pytest.approx(0.01) and values["verdict"][0] == 0
     assert values["trend rule"][0] == pytest.approx(0.03) and values["SPY"][0] == 0
+    assert values["single call's rating"][0] == 0
+    assert values["single call's verdict after the same rules"][0] == pytest.approx(0.01)
 
 
 def test_the_wider_of_the_two_intervals_decides():
@@ -166,6 +191,10 @@ def test_the_scorer_reads_prices_drops_what_is_missing_and_leads_with_the_result
     result, text = score.run(tmp_path, today="2028-07-01")
     assert text.splitlines()[2].startswith("**Agents' rating: PASS")
     assert f"| {cases[7].date} | {lost} | no prices |" in text
+    assert "| Agents' rating | single call's rating |" in text
+    assert "| Python verdict | single call's verdict after the same rules |" in text
+    assert "| Python verdict | single call's rating (for information only) |" in text
+    assert "| Agents' rating | single call's rating (for information only) |" not in text
     assert result[63]["rating"]["against"]["SPY"]["mean"] > result[21]["rating"]["against"]["SPY"]["mean"] > 0
     assert (tmp_path / "outcomes.json").exists()
 

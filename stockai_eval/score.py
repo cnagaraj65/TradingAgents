@@ -36,7 +36,10 @@ from stockai_eval.settings import (
 from tradingagents.dataflows.sessions import is_session
 
 _SEED = 20261227
-_ARMS = {"SPY": "SPY", "trend rule": "trend rule", "single call": "single call"}
+_SINGLE_RATING, _SINGLE_VERDICT = "single call's rating", "single call's verdict after the same rules"
+# What each output must beat to pass, like against like, and what is shown beside it and decides nothing.
+_MUST_BEAT = {"rating": ("SPY", "trend rule", _SINGLE_RATING), "verdict": ("SPY", "trend rule", _SINGLE_VERDICT)}
+_SHOWN_ONLY = {"rating": (), "verdict": (_SINGLE_RATING,)}
 
 
 class Refused(RuntimeError):
@@ -74,7 +77,8 @@ def arm_values(cases: list[Case], found: dict, cost: float) -> dict[str, np.ndar
     gain = np.array([found[c.date, c.ticker] - cost for c in cases])
     bought = {
         "SPY": [0.0 for _ in cases], "trend rule": [float(c.trend) for c in cases],
-        "single call": [np.mean([is_buy(a) for a in c.single]) for c in cases],
+        _SINGLE_RATING: [np.mean([is_buy(a) for a in c.single]) for c in cases],
+        _SINGLE_VERDICT: [np.mean([is_buy(a) for a in c.single_verdict]) for c in cases],
         **{output: [np.mean([is_buy(a) for a in getattr(c, output)]) for c in cases] for output in ("rating", "verdict")},
     }
     return {arm: np.array(share, float) * gain for arm, share in bought.items()}
@@ -91,7 +95,9 @@ def judge(cases: list[Case], found: dict, dropped: list[dict], multiplier: float
     values, doubled = arm_values(cases, found, COST_PER_BUY), arm_values(cases, found, 2 * COST_PER_BUY)
     lost, result = len(dropped) / (len(dropped) + len(cases)), {}
     for output in ("rating", "verdict"):
-        against = {arm: interval(values[output] - values[arm], dates, tickers, multiplier) for arm in _ARMS}
+        against, information = (
+            {arm: interval(values[output] - values[arm], dates, tickers, multiplier) for arm in arms[output]}
+            for arms in (_MUST_BEAT, _SHOWN_ONLY))
         buys = float(sum(np.mean([is_buy(a) for a in getattr(c, output)]) for c in cases))
         why = [f"not shown to beat {arm}" for arm, seen in against.items() if seen["low"] <= 0]
         if round(buys, 6) < MIN_BUYS:
@@ -104,7 +110,7 @@ def judge(cases: list[Case], found: dict, dropped: list[dict], multiplier: float
             outcome = "PASS"
         else:
             outcome = "FAIL: no useful benefit" if against["SPY"]["high"] < USEFUL_GAIN else "FAIL: not shown"
-        result[output] = {"outcome": outcome, "why": why, "buys": buys, "against": against,
+        result[output] = {"outcome": outcome, "why": why, "buys": buys, "against": against, "information": information,
                           "against_at_double_cost": interval(doubled[output], dates, tickers, multiplier)}
     return {**result, "dates": count, "cases": len(cases), "dropped": len(dropped), "multiplier": multiplier}
 
@@ -183,7 +189,8 @@ def render(results: dict, gains: dict, notes: dict) -> str:
               f"holding period, after {COST_PER_BUY:.2%} a buy. Intervals use {main['multiplier']:g} standard errors.", ""]
     for days, result in results.items():
         rows = [(OUTPUTS[o], arm, _percent(seen["mean"]), _range(seen)) for o in ("rating", "verdict")
-                for arm, seen in result[o]["against"].items()]
+                for arm, seen in (*result[o]["against"].items(),
+                                  *((f"{arm} (for information only)", s) for arm, s in result[o]["information"].items()))]
         rows += [(OUTPUTS[o], f"SPY, at {2 * COST_PER_BUY:.2%} a buy", _percent((s := result[o]["against_at_double_cost"])["mean"]),
                   _range(s)) for o in ("rating", "verdict")]
         lines += [f"## {days} trading days" + ("" if days == PRIMARY_DAYS else " (a description, not a test)"), "",

@@ -146,8 +146,9 @@ Each date has 20 equal slots, one per ticker. A slot holds the stock if the arm 
   every accepted veto, every data conflict, and any veto or trend test that could not be read. It also counts how often each
   was the only thing in the way.
 - All vetoes, warnings and data conflicts are counted, including those on stocks the agents did not want to buy.
-- Reported for information only: arm 3's levels passed through the same Python rules, and the average
-  outcome for each of the five ratings.
+- Arm 3's levels are passed through the same Python rules. The result, `rules_verdict`, is what the Python verdict is
+  compared with in mark c and in the pass mark.
+- Reported for information only: the average outcome for each of the five ratings.
 
 ## 5. Repeats
 
@@ -191,9 +192,17 @@ session of each week, run that evening.
 
 1. Its average gain over SPY, after costs, has an interval wholly above zero.
 2. Its average gain over the trend rule has an interval wholly above zero.
-3. Its average gain over the single LLM call has an interval wholly above zero.
+3. Its average gain over the single LLM call has an interval wholly above zero. Like is compared with like: the agents'
+   rating with the single call's rating, and the Python verdict with the single call's verdict after the same Python
+   rules (`rules_verdict`).
 4. It made at least 50 buys, counted as the average over the three repeats.
 5. No more than 10% of cases were dropped.
+
+The verdict's gain over the single call's plain rating is also shown, for information only. It cannot pass or fail anything.
+
+Condition 3 was changed on 2026-12-27, before any evaluation run or result. It first compared both the rating and the
+verdict with the single call's plain rating. No other condition or number changed. **With this change the pass mark and the
+stop signs in section 1 are final.** If a problem is found with one, it is reported and nothing is changed without a decision.
 
 Anything else is a **fail**. A fail is described as one of two kinds:
 
