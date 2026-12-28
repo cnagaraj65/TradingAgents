@@ -722,6 +722,20 @@ def test_a_passing_buy_gets_a_size(graph, yahoo, tmp_path, monkeypatch):  # noqa
     assert entry["levels"]["target"]["agent"] == "Portfolio Manager" and entry["levels"]["stop"]["agent"] == "Trader"
 
 
+def test_the_state_log_keeps_the_vetoes_and_the_earnings_date(graph, yahoo, tmp_path, monkeypatch):  # noqa: F811
+    from tradingagents.dataflows.vendors.yahoo import market
+    yahoo.bars = long_history()
+    monkeypatch.setattr(market.yf.Ticker, "calendar", {"Earnings Date": [date(2027, 2, 25)]}, raising=False)
+    answers(monkeypatch, vetoes=[("the input data is wrong", "n")])
+    state, _ = graph(Model(structured=True), fact_check=FACT_LIMITS, verdict=RULES).propagate("OLDCO", "2026-12-27")
+    entry = logged(tmp_path, "2026-12-27")
+    assert entry["earnings"] == {"status": "known", "date": "2027-02-25", "source": "Yahoo Finance calendar"}
+    assert [(v["agent"], v["claim"], v["quote"]) for v in entry["vetoes"]] == [
+        (agent, "c", "n") for agent in ("Bull Researcher", "Bear Researcher", "Aggressive Analyst",
+                                        "Conservative Analyst", "Neutral Analyst")]
+    assert entry["vetoes"] == json.loads(json.dumps(state["vetoes"]))
+
+
 def test_a_failed_rule_gives_no_trade_and_the_memory_log_keeps_the_agents_rating(graph, yahoo, tmp_path, monkeypatch):  # noqa: F811
     yahoo.bars = long_history()
     answers(monkeypatch, "Overweight", target=None)         # no usable target

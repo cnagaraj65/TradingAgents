@@ -442,16 +442,20 @@ class TradingAgentsGraph:
             return
         # The log is read back to the Portfolio Manager as lessons, so it holds the agents' own
         # rating and text. What Python's rules made of them is in the state log only.
+        note = ""
         try:
-            self.memory_log.store_decision(
+            kept = self.memory_log.store_decision(
                 ticker=company_name, trade_date=trade_date, final_trade_decision=decision,
                 rating=(final_state.get("verdict") or {}).get("start") or run_rating(final_state),
             )
+            if kept:
+                note = (f"This REVIEW was not saved in the memory log: an earlier run of {company_name} on {trade_date} "
+                        f"gave {kept}, and a REVIEW does not replace a valid rating.")
         except PermissionError as exc:      # the run is finished and paid for: it is not lost over this
             logger.warning("%s on %s could not be added to the memory log: %s", company_name, trade_date, exc)
-            final_state["memory_note"] = " ".join(filter(None, (
-                final_state.get("memory_note"),
-                "This decision is not in the memory log: another program has the file open.")))
+            note = "This decision is not in the memory log: another program has the file open."
+        if note:
+            final_state["memory_note"] = " ".join(filter(None, (final_state.get("memory_note"), note)))
 
     def _run_graph(self, company_name, trade_date, asset_type: str = "stock",
                    checkpoint_thread_id: str | None = None, portfolio=None,

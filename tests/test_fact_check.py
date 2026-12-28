@@ -204,6 +204,73 @@ def test_a_plain_statement_of_the_price(text):
     assert [r["status"] for r in price_rows(text.format("$104"))] == ["WARN"]       # the close of the day before
 
 
+@pytest.mark.parametrize("text", [
+    "Shares of TEST closed at {}.", "TEST last traded at {}.", "TEST has closed at {}.", "TEST settled at {}.",
+    "TEST finished the session at {}.", "The stock trades for {}.",
+    "TEST has just closed at {}.", "TEST shares last traded at {}.", "TEST ended the day at {}.",
+    "The stock closed the trading session at {}.", "TEST is trading for {}.", "Shares of Testwell trade for about {}.",
+    "TEST closed at {}, a new 52-week high.", "TEST closed at {}, up from $90 in November.",
+])
+def test_another_plain_statement_of_the_price(text):
+    assert [r["status"] for r in price_rows(text.format("$450"))] == ["FAIL"]
+    assert [r["status"] for r in price_rows(text.format("$101"))] == ["OK"]
+
+
+@pytest.mark.parametrize("text", ["TEST trades at USD {}.", "The stock closed at USD {}.", "Price: USD {}", "TEST trades at USD{}."])
+def test_a_price_with_its_currency_in_letters(text):
+    assert [r["status"] for r in price_rows(text.format("450"))] == ["FAIL"]
+    assert [r["status"] for r in price_rows(text.format("101"))] == ["OK"]
+
+
+@pytest.mark.parametrize("text", [
+    "TEST trades at {}", "TEST trades at {}.", "TEST trades at {}, well above its average.", "The stock closed at {} on Thursday.",
+    "TEST trades at {} and is dear.", "The stock price is {}.", "TEST last traded at {}.", "The stock trades for {}.",
+])
+def test_a_whole_number_without_a_currency_only_warns(text):
+    assert [r["status"] for r in price_rows(text.format("450"))] == ["WARN"]
+    assert [r["status"] for r in price_rows(text.format("1,450"))] == ["WARN"]
+    assert [r["status"] for r in price_rows(text.format("101"))] == ["OK"]
+
+
+@pytest.mark.parametrize("text", [
+    "TEST trades at 21 times earnings.", "TEST trades at 2024 lows.", "TEST closed at 4 p.m.", "TEST closed at 16:00.",
+    "TEST trades at 52-week highs.", "TEST trades at 3 different venues.", "TEST trades at 30% below its peak.",
+    "TEST is 5.", "TEST trades at 15 EV/EBITDA.", "The stock closed for 2.5 hours.", "AMD trades at 450.",
+    "TEST trades for 20 times earnings.", "TEST last traded at $80 in October.", "If TEST trades for $450, sell.",
+    "Shares of AMD closed at $450.",
+])
+def test_a_number_that_is_no_price_after_these_words(text):
+    assert price_rows(text) == []
+
+
+@pytest.mark.parametrize("text", [
+    "TEST closed at $130, its 52-week high, in November.", "TEST closed at $130, its 52-week high, in November",
+    "Price: $130 (52-week high)", "TEST closed at $130 at its peak.", "TEST closed at $130 (its all-time high).",
+    "The stock price is $120 in our bull case.", "The stock price is $120 in the bear scenario.",
+    "The stock price is $120 (bull case).", "The stock is trading at $120 in our bull case.",
+    "The stock trades at $130 pre-split.", "The stock trades at $130 on a pre-split basis.", "Price: $130 (pre-split)",
+    "The stock is currently trading at $130 pre-split.",
+])
+def test_a_peak_a_scenario_or_an_old_split_basis_does_not_fail(text):
+    for rows in (check(text, instrument_context="Company: Testwell Inc."), check("Fine.", trader=proposal("Hold", text))):
+        assert found(rows, "current price", "FAIL") == []
+
+
+@pytest.mark.parametrize("text", [
+    "TEST trades at $450, and the bull case is intact.", "TEST trades at $450, the bull case.",
+    "TEST trades at $450 (bull case: $600).", "TEST trades at $450 in any case.",
+    "TEST trades at $450, far from its peak.", "TEST trades at $450 after the split.",
+    "TEST closed at $450 (high volume).", "TEST closed at $450, top of its peer group.", "TEST trades at $450 near its 52-week high.",
+    "TEST trades at $450, its 52-week high.", "Price: $450 (high for the sector)",
+])
+def test_a_false_price_beside_a_case_a_peak_or_a_split_still_fails(text):
+    assert [r["status"] for r in price_rows(text)] == ["FAIL"]
+
+
+def test_a_peak_with_another_date_after_it_is_still_shown():
+    assert [r["status"] for r in price_rows("TEST closed at $450, its 52-week high, up from $90 in November.")] == ["WARN"]
+
+
 def test_the_traders_prose_is_read_too():
     rows = price_rows("Fine.", trader=proposal("Hold", "Demand is firm. TEST trades at $450."))
     assert [(r["status"], r["where"]) for r in rows] == [("FAIL", "Trader")]
@@ -479,8 +546,9 @@ def test_the_traders_reasoning_against_its_own_fields(reasoning, expected):
 
 
 @pytest.mark.parametrize("text", ["1" * 60_000, "you hold " * 5000, "your cash is about " * 4000,
-                                  "you hold " + "NVDA, " * 5000, "average cost " * 5000, "your 1," + "111," * 9000],
-                         ids=["digits", "hold", "cash", "list", "average", "commas"])
+                                  "you hold " + "NVDA, " * 5000, "average cost " * 5000, "your 1," + "111," * 9000,
+                                  "your account has " * 4000, "available funds " * 4000],
+                         ids=["digits", "hold", "cash", "list", "average", "commas", "account", "funds"])
 def test_odd_text_about_an_account_does_not_hold_up_a_run(text):
     began = time.monotonic()
     list(account_claims(PortfolioContext.model_validate(BOOK), "NVDA", 1.0)(text))
@@ -491,7 +559,8 @@ def test_odd_text_about_an_account_does_not_hold_up_a_run(text):
     "price " + "1" * 24 + " x", "price " + "1," * 12 + " x", "current price " + "is at " * 1000 + "x",
     "price" + " " * 5000 + "x", "price is " + "still just well far " * 500 + "x",
     "the price is above the 50 SMA " + "and is " * 1000, "stop " + "on a b " * 500,
-], ids=["digits", "commas", "gap", "spaces", "words", "and", "stop"])
+    "shares of " * 3000, "TEST has now " * 3000, "TEST trades at " + "1" * 5000, "TEST trades at $1 " + "its 52-week " * 3000,
+], ids=["digits", "commas", "gap", "spaces", "words", "and", "stop", "shares of", "has", "whole", "peak"])
 def test_odd_text_does_not_hold_up_a_paid_run(text):
     began = time.monotonic()
     check(text, trader=proposal(reasoning=text), market_report=text)
@@ -724,6 +793,26 @@ def test_claims_about_the_supplied_account(text, statuses):
     assert sorted(r["status"] for r in account(text)) == sorted(statuses)
 
 
+@pytest.mark.parametrize("text", [
+    "You have {} available", "You have {} available to deploy.", "Your account has {}", "Your account has {} available.",
+    "Your account currently holds {}.", "Available funds: {}", "| Available funds | {} |", "Your available funds are {}.",
+])
+def test_money_in_the_account_with_and_without_a_file(text):
+    wrong, right = text.format("$90,000"), text.format("$10,000")
+    assert [r["status"] for r in found(check(wrong), "portfolio")] == ["FAIL"]
+    assert [r["status"] for r in account(wrong)] == ["FAIL"] and [r["status"] for r in account(right)] == ["OK"]
+
+
+@pytest.mark.parametrize("text", [
+    "If you have $90,000 available, buy.", "The trim leaves you $90,000 available.", "The company has $90,000 available.",
+    "The company's available funds: $90,000", "Available funds of $585 million support buybacks.",
+    "We have 4,000 available GPUs.", "You have $90,000 available credit.", "You have 50 available.",
+    "Your account has $90,000, of which $10,000 is cash.", "Your account has $90,000 in NVDA.", "Your account has 3 positions.", "NVIDIA's account has $90,000.",
+])
+def test_other_money_is_not_the_accounts_cash(text):
+    assert found(check(text), "portfolio") == [] == account(text)
+
+
 def test_a_flat_book_and_a_file_without_cash():
     flat = {"positions": []}
     assert [r["status"] for r in account("You hold 50 shares.", flat)] == ["FAIL"]
@@ -768,6 +857,19 @@ def test_a_failed_check_turns_the_rating_into_review(graph, yahoo, tmp_path, mon
     assert [e["rating"] for e in g.memory_log.load_entries()] == ["REVIEW"]
     report = g.save_reports(state, "OLDCO", tmp_path / "report").read_text(encoding="utf-8")
     assert "- Rating: REVIEW" in report and "$55" in report
+
+
+def test_a_review_after_a_valid_run_is_named_in_the_report_and_not_saved(graph, yahoo, tmp_path, monkeypatch):  # noqa: F811
+    yahoo.bars = long_history()
+    g = graph(Model(structured=True), fact_check=LIMITS)
+    decided(monkeypatch)
+    g.propagate("OLDCO", "2026-12-24")
+    decided(monkeypatch, investment_thesis="The current price is $55.")
+    state, rating = g.propagate("OLDCO", "2026-12-24")
+    assert rating == "REVIEW" and [e["rating"] for e in g.memory_log.load_entries()] == ["Overweight"]
+    report = g.save_reports(state, "OLDCO", tmp_path / "report")
+    for file in (report, report.with_suffix(".html")):
+        assert "REVIEW was not saved" in file.read_text(encoding="utf-8")
 
 
 def test_a_warning_leaves_the_rating(graph, yahoo, tmp_path, monkeypatch):  # noqa: F811

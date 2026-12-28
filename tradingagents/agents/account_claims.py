@@ -71,6 +71,11 @@ class _Account:
             (True, rf"{_HOLDER}{_HOLD}(?:about\s+|roughly\s+|~)?{_SUM}\s+(?:(?:in|of)\s+)?(?:(?:available|free)\s+)?cash\b"),
             (True, rf"(?:{_OWN}\s+|^\W*+)(?:(?:available|current|total)\s+)*+buying\s+power{_ARE}{_SUM}"),
             (True, rf"{_HOLDER}{_HOLD}(?:about\s+|roughly\s+|~)?{_SUM}\s+(?:(?:in|of)\s+(?:available\s+)?buying\s+power|to\s+(?:invest|deploy|spend))\b"),
+            # Only a sum with its currency: "we have 4,000 available" is a count.
+            (True, rf"{_HOLDER}{_HOLD}(?:about\s+|roughly\s+|~)?(?!\d){_SUM}\s+available\b(?!\s+(?:under|from|credit|margin)\b)"),
+            (True, rf"(?:{_OWN}|\b(?:the|existing|current))\s+(?:(?:existing|current)\s+)?account\s+{_HOLD}(?:about\s+|roughly\s+|~)?(?!\d){_SUM}"
+                   r"(?!,\s+(?:of\s+which|mostly|including)\b)(?=\s*(?:$|[.,;:!?)|](?!\d)|(?:now|today|right\s+now)\b))"),
+            (True, rf"(?:{_OWN}\s+)?\b(?:(?:available|free)\s+funds|funds\s+available){_ARE}{_SUM}"),
             (False, rf"\bbuying\s+power{_ARE}{_SUM}"),
             (False, rf"\bcash\s+(?:balance|position|on\s+hand){_ARE}{_SUM}"),
             (False, rf"\bwith\s+(?:only\s+|just\s+|about\s+|roughly\s+)?{_SUM}\s+(?:in|of)\s+(?:(?:available|free)\s+)?cash\b"),

@@ -34,6 +34,25 @@ def test_record_decision_appends_a_pending_entry(tmp_path):
 
 
 @pytest.mark.unit
+def test_the_note_says_when_a_review_was_not_saved_over_a_valid_rating(tmp_path):
+    graph = _bare_graph(tmp_path)
+    buy = {"final_trade_decision": "Rating: Buy\n\nBuy NVDA.", "final_rating": "Buy"}
+    review = {"final_trade_decision": "**Rating**: REVIEW\n\nFacts wrong.", "final_rating": "REVIEW",
+              "memory_note": "1 past decision(s) could not be settled this run and stay pending."}
+    graph.record_decision("NVDA", "2026-01-10", buy)
+    graph.record_decision("NVDA", "2026-01-10", review)
+    assert "memory_note" not in buy
+    assert review["memory_note"].startswith("1 past decision(s) could not be settled")
+    assert "REVIEW was not saved" in review["memory_note"] and "Buy" in review["memory_note"]
+    assert [e["rating"] for e in graph.memory_log.load_entries()] == ["Buy"]
+
+    settled = {**review, "memory_note": ""}
+    graph.memory_log.update_with_outcome("NVDA", "2026-01-10", 0.05, 0.02, 5, "worked")
+    graph.record_decision("NVDA", "2026-01-10", settled)
+    assert settled["memory_note"] == ""         # not saved for another reason
+
+
+@pytest.mark.unit
 def test_record_decision_skips_a_run_without_a_decision(tmp_path):
     graph = _bare_graph(tmp_path)
     graph.record_decision("NVDA", "2026-01-10", {})

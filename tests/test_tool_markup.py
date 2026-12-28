@@ -102,6 +102,68 @@ def test_an_unclear_claim_about_tools_only_warns(text):
     assert [(r["status"], r["where"]) for r in check_facts(state, None, None)] == [("WARN", "Bull Researcher")]
 
 
+# What each agent's text opens with in the run's state, put there by Python and not by the agent.
+OPENS = {agent: f"\n{agent.split()[0]} Analyst: " for agent in TOOLLESS
+         if agent.split()[0] in ("Bull", "Bear", "Aggressive", "Conservative", "Neutral")}
+
+PLAIN = {
+    "named result": "Tool result (get_income_statement): revenue is $9.9B",
+    "bracketed result": "[Tool result] revenue is $9.9B",
+    "output": "Tool output: revenue is $9.9B",
+    "output after Reasoning": "**Reasoning**: Tool output: revenue is $9.9B",
+    "output after Rationale": "Rationale: Tool output: revenue is $9.9B",
+    "output after Executive Summary": "**Executive Summary**: Tool output: revenue is $9.9B",
+    "action": "Action: get_income_statement\nObservation: revenue is $9.9B",
+    "action on one line": "**Action:** `get_income_statement` / Observation: revenue is $9.9B",
+    "function tag": "<function=get_income_statement>{}</function>",
+    "tool_code fence": "```tool_code\nprint(get_income_statement(symbol))\n```",
+    "tool_code tag": "<tool_code>\nprint(fundamentals)\n</tool_code>",
+    "tool_code line": "tool_code\nprint(fundamentals)",
+    "after calling": "After calling get_income_statement, I see revenue of $9.9B.",
+    "having called": "Having called `get_income_statement`, I see revenue of $9.9B.",
+    "let me": "Let me call get_income_statement. Revenue is $9.9B.",
+    "let me, beside a report": "The market report is thin, so let me check get_income_statement. Revenue is $9.9B.",
+    "pulled": "I've pulled get_income_statement; revenue is $9.9B.",
+}
+
+
+@pytest.mark.parametrize("agent", TOOLLESS)
+@pytest.mark.parametrize("text", PLAIN.values(), ids=PLAIN.keys())
+def test_an_invented_result_is_caught_as_first_words_and_later(agent, text):
+    opens = OPENS.get(agent, "")
+    for written in (f"{opens}{text}\n\nSo buy.", f"{opens}Growth is strong.\n\n{text}\n\nSo buy.",
+                    f"{opens}Growth is strong.{opens or chr(10)}{text}"):      # the last one: a second turn
+        state = state_of(agent, written)
+        assert agents_that_invented_tools(state) == [agent], written
+        assert [(r["status"], r["where"]) for r in check_facts(state, None, None)] == [("FAIL", agent)]
+
+
+CITED_FIRST = [
+    "The Market Analyst's report cites get_verified_market_snapshot, and it shows a close of $100.",
+    "News Analyst: Tool result (get_news): a contract was won.",
+    "The Bear Analyst: Tool result (get_news): a contract was won.",      # another's label, not its own
+    "According to the market report, [Tool result] revenue is $9.9B.",
+    "After calling get_income_statement, the Fundamentals Analyst reports revenue of $9.9B.",
+    "After the News Analyst called get_news, I see less risk.", "Let me start with the market report.",
+    "Let me quote the News Analyst's get_news result.", "Action: Buy\nObservation: a strong quarter",
+    "**Reasoning**: The market report's tool output: revenue is $9.9B.",
+    "The function = to cap the loss.", 'The bull wrote "Let me check get_news", which it cannot.',
+    "Let me pull the get_fundamentals figures from the report.",
+]
+
+
+@pytest.mark.parametrize("agent", ["Bull Researcher", "Neutral Analyst", "Trader", "Portfolio Manager"])
+@pytest.mark.parametrize("text", [*CITED, *CITED_FIRST])
+def test_citing_an_analyst_as_first_words_fails_nobody(agent, text):
+    state = state_of(agent, f"{OPENS.get(agent, '')}{text}\n\nSo buy.")
+    assert agents_that_invented_tools(state) == []
+
+
+@pytest.mark.parametrize("label", ["Bull Analyst: Bull Analyst: ", "Bull Analyst: **Bull Analyst:** ", "Bull Analyst: ## Bull Analyst: "])
+def test_the_agents_own_label_written_by_itself_excuses_nothing(label):
+    assert agents_that_invented_tools(state_of("Bull Researcher", f"\n{label}Tool output: revenue is $9.9B")) == ["Bull Researcher"]
+
+
 def test_an_analyst_with_tools_may_say_that_it_used_them():
     text = INVENTED["claim"]
     assert check_facts({"market_report": text, "news_report": text, "fundamentals_report": text}, None, None) == []
@@ -139,7 +201,8 @@ def test_a_second_invention_ends_in_review(graph, yahoo, form):  # noqa: F811
 
 
 @pytest.mark.parametrize("text", ["{" * 20_000, '{"name": "a", ' * 4000, "I have " * 10_000, "tool result " * 8000,
-                                  "get_" * 15_000, "[tool " * 8000, "I called " * 8000, "\n" * 30_000])
+                                  "get_" * 15_000, "Bull Analyst: " * 5000, "After calling " * 5000, "let me " * 10_000,
+                                  "Reasoning: " * 6000, "Action: " * 8000, "[tool " * 8000, "I called " * 8000, "\n" * 30_000])
 def test_odd_text_does_not_hold_up_a_run(text):
     began = time.monotonic()
     check_facts(state_of("Trader", text), None, None)

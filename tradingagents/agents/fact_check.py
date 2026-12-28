@@ -32,7 +32,7 @@ _REPORTS = (("Market Analyst", "market_report"), ("Sentiment Analyst", "sentimen
 
 # --- numbers and words ---------------------------------------------------------
 
-_SIGN = r"(?:US|HK|C|A)?[$€£¥₹]"
+_SIGN = r"(?:(?:US|HK|C|A)?[$€£¥₹]|(?-i:\b(?:USD|EUR|GBP|JPY|CAD|AUD|HKD|CNY|INR|CHF)))"
 # Not a date (12-24, 2026-12-24), and not a share, a multiple, a count or a sum in millions.
 _DIGITS = (r"(?<![\d.,])(?!\d{4}-\d\d-\d\d|(?:0\d|1[0-2])-[0-3]\d\b)(?:\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)"
            r"(?!\d|[.,]\d|\+|\s?(?:%|x\b|×|[BMKT]\b|bn\b|(?:b|m|tr)illion|thousand|percent|points?\b|pts\b|[-–—]\s?\d[\d.]*\s?(?:x\b|×|%)"
@@ -41,6 +41,10 @@ _NUM = rf"{_SIGN}?\s?({_DIGITS})"
 _MONEY = rf"{_SIGN}\s?({_DIGITS})"
 # A price written as money or with cents, so a bare "2" is not taken for one.
 _LEVEL = rf"(?:{_SIGN}\s?(?={_DIGITS})|(?=\d[\d,]*\.\d))({_DIGITS})"
+# The same, or a whole number where nothing after it makes it something else ("at 2024 lows", "at 4 p.m.").
+_WHOLE = (r"(?:\d{1,3}(?:,\d{3})++|\d++)(?=\s*(?:$|[.,;!?)|](?!\d)|\s[—–-]\s|"
+          r"(?:today|now|currently|(?:per|a)\s+share|and|but|with|while|as|after|on|in|above|below)\b))")
+_LEVEL_OR_WHOLE = rf"(?:{_SIGN}\s?(?={_DIGITS})|(?=\d[\d,]*\.\d)|(?={_WHOLE}))({_DIGITS})"
 
 
 def _range(number: str) -> str:
@@ -78,8 +82,11 @@ _A_PRICE_SAID = re.compile(r"\b(?:at|of|near)\b|[:|=(]", re.I)
 _ADVERBS = r"(?:(?:now|currently|still|already|also|just|last|today)\s+)*+"
 _THE_STOCK = r"(?P<article>(?:the|its|this)\s+)?(?:(?:stock|share|market|closing)\s+price|stock|shares|price|spot(?:\s+price)?)"
 _SUFFIX = r"(?:\s+(?:Inc|Corp|Corporation|Technologies|Technology|Group|Holdings|Co|Ltd|plc)\b\.?)*+"
-_SAID = (rf"(?:{_ADVERBS}(?:trades?|sits?|stands?|changes?\s+hands|(?P<ended>closed|finished|ended)|(?P<closes>closes?))"
-         rf"\s+{_ADVERBS}(?:at|around|near)\b|(?:is|are)\s+{_ADVERBS}(?:(?:trading|priced|quoted)\s+)?(?:at|around|near)\b"
+_SESSION = r"(?:\s+(?:the|today['’]s)\s+(?:(?:regular|trading|latest)\s+)*(?:session|day))?"
+_SAID = (rf"(?:{_ADVERBS}(?:trades?|sits?|stands?|changes?\s+hands|(?P<closes>closes?)|"
+         rf"(?P<ended>(?:(?P<has>(?:has|have)\s+){_ADVERBS})?(?:(?:closed|finished|ended|settled){_SESSION}|(?<=last\s)traded)))"
+         rf"\s+{_ADVERBS}(?:at|around|near)\b|{_ADVERBS}(?:(?:trades?|changes?\s+hands)|(?P<ended_for>(?<=last\s)traded)|"
+         rf"(?:is|are)\s+{_ADVERBS}trading)\s+for\b|(?:is|are)\s+{_ADVERBS}(?:(?:trading|priced|quoted)\s+)?(?:at|around|near)\b"
          rf"|(?P<at>(?:trading\s+)?at\b)|(?P<is>(?:is|are)\s+{_ADVERBS}))")
 _LABEL = re.compile(r"^\W*+(?:(?:stock|share|market|closing|close)\s+)?(?:price|close|spot(?:\s+price)?)\s*(?:\((?P<day>[^)]*)\)\s*)?"
                     rf"[:|=][\s:|=~≈]*(?P<level>{_range(_LEVEL)})", re.I)
@@ -95,6 +102,15 @@ _REPORTED = re.compile(r"\b(?:says?|said|claim(?:s|ed)?|argu\w+|according|not|ne
 _NOT_NOW = re.compile(r"\s*(?:(?:by|within|next|if|when|once|unless|until|whether)\b|\(?(?:\w+\s+)?(?:target|implied|discount|premium)\b"
                       r"|(?:(?:forward|trailing|next|times|on|its|expected|year['’]s)\s+)*(?:earnings|sales|book|revenues?|"
                       r"EBITDA|P/?E|EV|cash\s+flow|multiple)\b)", re.I)
+# "in our bull case", "(bull case)": a price that is supposed.
+_IN_A_CASE = re.compile(r"\s*(?:(?:in|under|for)\s+(?:(?:our|the|its|my|a)\s+)?|(?P<open>\())"
+                        r"(?:bull(?:ish)?|bear(?:ish)?|base|best|worst|upside|downside|optimistic|pessimistic|stress)[\s-]+"
+                        r"(?:case|scenario)\b(?(open)\s*\))", re.I)
+_OLD_BASIS = re.compile(r"\s*\(?(?:on\s+an?\s+)?pre[\s-]?split\b", re.I)
+# "Closed at $130, its 52-week high": it may be the day of the peak and not the last one. "A new high" is the last day's.
+_PEAK = re.compile(r"[\s,(]*(?:at\s+)?(?=(?:its|the|their|52|all|recent|prior|previous|yearly|annual|record)\b)(?:(?:its|the|their)\s+)?"
+                   r"(?:(?:52[\s-]week|all[\s-]time|recent|prior|previous|yearly|annual|record|closing|intraday)\s+)*+"
+                   r"(?:high|low|peak|trough)\b(?=\s*(?:$|[.,;:!)|]|(?:in|on|from|of|for|since|during|this|last|back|reached|set|hit)\b))", re.I)
 _BESIDE = re.compile(r"\s*(?:above|below|higher|lower|more|less|support|resistance|level|average)\b", re.I)
 _ELSEWHEN = re.compile(rf"\b(?:ago|earlier|previous(?:ly)?|prior|before|yesterday|formerly|back\s+in|had|"
                        rf"last\s+(?:week|month|quarter|year|spring|summer|fall|autumn|winter)|(?:19|20)\d\d|"
@@ -203,8 +219,9 @@ class _Checker:
         own = rf"(?-i:(?:{'|'.join(map(re.escape, names)) or '(?!)'})(?![\w.-]\w){_SUFFIX})"
         self.own = re.compile(rf"(?<![\w.-]){own}")
         self.stated = re.compile(
-            rf"(?<![\w$'’.-])(?P<subject>(?P<own>{own})(?:\)|['’]s)?(?:\s+(?:stock|shares?))?(?:\s+price)?|(?P<it>it)|{_THE_STOCK})"
-            rf",?\s+{_SAID}{_GAP}(?P<level>{_range(_LEVEL)})", re.I)
+            rf"(?<![\w$'’.-])(?P<subject>(?:(?:the\s+)?(?:stock|shares)\s+(?:of|in)\s+)?"
+            rf"(?P<own>{own})(?:\)|['’]s)?(?:\s+(?:stock|shares?))?(?:\s+price)?|(?P<it>it)|{_THE_STOCK})"
+            rf",?\s+{_SAID}{_GAP}(?P<level>{_range(_LEVEL_OR_WHOLE)})", re.I)
         # The words these texts write small: any other word with a capital may be a name.
         self.words = set(re.findall(r"\b[a-z]\w+", " ".join(
             [self.trader, self.decision, *(state.get(key) or "" for _, key in _REPORTS)])))
@@ -289,8 +306,12 @@ class _Checker:
                     before = sentence
 
     def _as_price(self, sentence: str, m: re.Match, number: int, wrong: str) -> str | None:
-        """``wrong``, or WARN when the number may be a ratio or a distance, or None when it is one."""
+        """``wrong``, or WARN when the number may be a ratio, a distance or on an old basis, or None when it is no price."""
         said, after = sentence[m.start():m.start(number)], sentence[m.end():]
+        if _IN_A_CASE.match(after):
+            return None
+        if _OLD_BASIS.match(after):
+            return WARN
         money = re.search(rf"{_SIGN}\s?$", said)
         if not money and _RATIO.match(after):
             return None         # "trading at 0.16 of its range"
@@ -316,6 +337,9 @@ class _Checker:
     def _statement(self, sentence: str, m: re.Match, before: str) -> str | None:
         """How clearly ``m`` says what this stock costs now; None when it says something else."""
         lead, after = sentence[:m.start()], sentence[m.end():]
+        ended = m["ended"] or m["ended_for"]
+        peak = ended and _PEAK.match(after)
+        whole = re.fullmatch(r"[\d,\s–—-]+", m["level"])
         parts = _PART.split(lead)
         clause = parts[-1]
         after = re.split(r"[,;|]|\s[—–-]\s|\bbut\b", re.sub(rf"({_DATE}),(?=\s+\d{{4}}\b)", r"\1", after))[0][:80]
@@ -326,18 +350,19 @@ class _Checker:
         if generic and not m["article"] and not linked and not m["at"]:
             return None         # "the oil price", "AMD shares"
         a_price = re.search(r"price|spot", m["subject"], re.I)
-        if m["is"] and not a_price and not re.match(r"\s*(?:$|[.!]|(?:today|now|(?:per|a)\s+share)\b)", after):
+        if m["is"] and not a_price and (whole or not re.match(r"\s*(?:$|[.!]|(?:today|now|(?:per|a)\s+share)\b)", after)):
             return None         # "TEST is $5, or 5%, below its high"
         if m["at"]:             # "with the stock at $450"; "buy the stock at $450" is a plan
             return WARN if re.fullmatch(r"\W*with\s+", clause, re.I) and not _CONDITION.search(after) else None
         # "On December 1, the stock closed at": the date stands in a part of its own.
         when = (parts[-2] if len(parts) > 1 and not clause.strip() else "") + clause + " " + after
-        if (elsewhen := self._another_day(when)) and m["ended"]:
+        if (elsewhen := self._another_day(when)) and ended:
             return None
-        unclear = (elsewhen or m["it"] or m["closes"] or _WEEKDAY.search(when) or _BESIDE.match(after) or not linked
+        unclear = (elsewhen or peak or whole or m["it"] or m["closes"] or _WEEKDAY.search(when) or _BESIDE.match(after) or not linked
                    or _REPORTED.search(lead) or _SUPPOSED.search(lead)
                    # Without a currency sign a present price reads like a multiple.
-                   or m["level"][0].isdigit() and not m["ended"] and not a_price
+                   or m["level"][0].isdigit() and not ended and not a_price
+                   or m["has"] and re.search(r"\b(?:once|twice|times)\b", after)
                    or generic and self._names_another(f"{before} {lead}"))
         return WARN if unclear else FAIL
 
@@ -349,7 +374,7 @@ class _Checker:
         if _HYPOTHESIS.search(f"{cell} {heading}") or self._another_day(f"{m['day'] or ''} {cell} {heading}"):
             return None
         several = "|" in sentence and re.search(_LEVEL, after)
-        return WARN if several or _OTHER_LEVELS.search(heading) or self._names_another(heading) else FAIL
+        return WARN if several or _PEAK.match(after) or _OTHER_LEVELS.search(heading) or self._names_another(heading) else FAIL
 
     @staticmethod
     def _heading(above: list[str], in_table: bool) -> str:

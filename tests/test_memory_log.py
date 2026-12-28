@@ -6,6 +6,7 @@ import pandas as pd
 import pytest
 
 from tradingagents.agents.managers.portfolio_manager import create_portfolio_manager
+from tradingagents.agents.rating import RATINGS_5_TIER
 from tradingagents.agents.schemas import PortfolioDecision, PortfolioRating
 from tradingagents.dataflows import files
 from tradingagents.graph.propagation import Propagator
@@ -168,6 +169,69 @@ class TestTradingMemoryLogCore:
             ("NVDA", "2026-01-11", "Buy", True)]
         assert entries[0]["decision"] == DECISION_SELL.strip()
         assert "Facts wrong." not in (tmp_path / "trading_memory.md").read_text(encoding="utf-8")
+
+    @pytest.mark.parametrize("old", [*RATINGS_5_TIER, "REVIEW"])
+    @pytest.mark.parametrize("new", [*RATINGS_5_TIER, "REVIEW"])
+    def test_every_order_of_two_runs_of_one_date(self, tmp_path, old, new):
+        """A REVIEW never replaces a valid rating; everything else replaces what is pending."""
+        log = make_log(tmp_path)
+        assert log.store_decision("NVDA", "2026-01-10", f"First: {old}.", rating=old) is None
+        log.store_decision("AAPL", "2026-01-10", DECISION_BUY)
+        kept = old if new == "REVIEW" != old else None
+
+        assert log.store_decision("NVDA", "2026-01-10", f"Second: {new}.", rating=new) == kept
+
+        entry, other = log.load_entries()
+        assert (entry["rating"], entry["decision"], entry["pending"]) == (
+            (old, f"First: {old}.", True) if kept else (new, f"Second: {new}.", True))
+        assert (other["ticker"], other["rating"]) == ("AAPL", "Buy")
+
+    @pytest.mark.parametrize("old", [*RATINGS_5_TIER, "REVIEW"])
+    @pytest.mark.parametrize("new", [*RATINGS_5_TIER, "REVIEW"])
+    def test_a_settled_entry_never_changes(self, tmp_path, old, new):
+        log = make_log(tmp_path)
+        log.store_decision("NVDA", "2026-01-10", f"First: {old}.", rating=old)
+        assert log.update_with_outcome("NVDA", "2026-01-10", 0.05, 0.02, 5, "worked", "2026-01-17")
+        before = (tmp_path / "trading_memory.md").read_bytes()
+
+        assert log.store_decision("NVDA", "2026-01-10", f"Second: {new}.", rating=new) is None
+
+        assert (tmp_path / "trading_memory.md").read_bytes() == before
+
+    @pytest.mark.parametrize("runs, stands", [
+        (("REVIEW", "Buy", "REVIEW"), "Buy"), (("Buy", "REVIEW", "Sell"), "Sell"), (("Buy", "REVIEW", "REVIEW"), "Buy"),
+        (("REVIEW", "REVIEW", "Hold"), "Hold"), (("Buy", "Sell", "REVIEW"), "Sell"),
+    ])
+    def test_three_runs_of_one_date(self, tmp_path, runs, stands):
+        log = make_log(tmp_path)
+        for n, rating in enumerate(runs):
+            log.store_decision("NVDA", "2026-01-10", f"Run {n}: {rating}.", rating=rating)
+        [entry] = log.load_entries()
+        assert entry["rating"] == stands and entry["decision"].endswith(f"{stands}.")
+
+    def test_a_decision_without_a_readable_rating_is_a_review(self, tmp_path):
+        log = make_log(tmp_path)
+        log.store_decision("NVDA", "2026-01-10", DECISION_BUY)
+        assert log.store_decision("NVDA", "2026-01-10", DECISION_NO_RATING) == "Buy"
+        assert log.load_entries()[0]["decision"] == DECISION_BUY
+
+    def test_settling_passes_on_the_decision_it_reflected_on(self, tmp_path, monkeypatch):
+        """A run that replaces the entry while the model reflects must not get the old text's reflection."""
+        log = make_log(tmp_path)
+        log.store_decision("AAPL", "2026-01-05", DECISION_BUY)
+        series = pd.Series([100.0 + i for i in range(12)], index=pd.bdate_range("2026-01-02", periods=12))
+        monkeypatch.setattr(settlement, "get_closes", _closes({"AAPL": series, "SPY": series}))
+
+        class Replaced:
+            def reflect_on_final_decision(self, **kwargs):
+                log.store_decision("AAPL", "2026-01-05", DECISION_SELL)
+                return "The buy worked."
+
+        done = settlement.settle_pending("AAPL", log, Replaced(), {"holding_period_days": 5})
+
+        assert done.settled == []
+        [entry] = log.load_entries()
+        assert (entry["rating"], entry["pending"], entry["reflection"]) == ("Sell", True, "")
 
     def test_a_reflection_on_a_replaced_decision_is_not_put_on_the_new_one(self, tmp_path):
         """Another run can replace the entry while the model reflects on the old text."""

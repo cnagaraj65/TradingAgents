@@ -204,7 +204,7 @@ def test_the_reservation_is_on_disk_before_the_request_goes_out(tmp_path):
         seen.append(sum(call["usd"] for call in read_ledger(path)))
         return reply(request)
     claude(Meter(Ledger(path, cap=6)), server).invoke("hello")
-    assert seen == [pytest.approx(0.16, abs=0.001)]
+    assert seen == [pytest.approx(20_000 * 10 / 1e6, abs=0.001)]      # StockAI's own max_tokens
     assert sum(call["usd"] for call in read_ledger(path)) == pytest.approx(0.012)
 
 
@@ -220,7 +220,7 @@ def failing_first(failure, requests):
 
 
 @pytest.mark.parametrize("failure, spent", [
-    (httpx2.ReadTimeout("slow"), 0.16 + 0.012),     # sent and not answered: it may have been billed
+    (httpx2.ReadTimeout("slow"), 0.20 + 0.012),     # sent and not answered: it may have been billed
     (529, 0.012),                                   # answered with an error: not billed
 ])
 def test_a_retry_by_the_sdk_is_counted(tmp_path, failure, spent):
@@ -232,11 +232,11 @@ def test_a_retry_by_the_sdk_is_counted(tmp_path, failure, spent):
 
 
 def test_a_retry_that_could_pass_the_cap_is_not_sent(tmp_path):
-    requests, ledger = [], Ledger(tmp_path / "s.jsonl", cap=0.20)
+    requests, ledger = [], Ledger(tmp_path / "s.jsonl", cap=0.25)
     with pytest.raises(CapReached):
         claude(Meter(ledger), failing_first(httpx2.ReadTimeout("slow"), requests)).invoke("hello")
     assert len(requests) == 1 and ledger.refused
-    assert ledger.spent == pytest.approx(0.16, abs=0.001)
+    assert ledger.spent == pytest.approx(0.20, abs=0.001)
 
 
 def test_analysts_side_by_side_do_not_mix_up_their_retries(tmp_path):
@@ -254,4 +254,4 @@ def test_analysts_side_by_side_do_not_mix_up_their_retries(tmp_path):
     llm = claude(meter, server)
     with ThreadPoolExecutor(2) as pool:
         list(pool.map(llm.invoke, ["slow", "fast"]))
-    assert ledger.spent == pytest.approx(0.16 + 2 * 0.012, abs=0.001)
+    assert ledger.spent == pytest.approx(0.20 + 2 * 0.012, abs=0.001)

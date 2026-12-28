@@ -29,7 +29,7 @@ def claude(tier, requests, stop="max_tokens"):
             block = {"type": "text", "text": json.dumps(PLAN) if wants_json else "**Rating**: Buy"}
         return httpx2.Response(200, json={
             "id": "m", "type": "message", "role": "assistant", "model": body["model"], "content": [block],
-            "stop_reason": stop, "stop_sequence": None, "usage": {"input_tokens": 1, "output_tokens": 16_000}})
+            "stop_reason": stop, "stop_sequence": None, "usage": {"input_tokens": 1, "output_tokens": 20_000}})
     return create_tier_client(STOCKAI_CONFIG, tier, api_key="placeholder",
                               http_client=httpx2.Client(transport=httpx2.MockTransport(answer))).get_llm()
 
@@ -44,13 +44,13 @@ def get_stock_data(symbol: str) -> str:
 def test_every_request_carries_the_limit_and_a_full_reply_is_used(tier):
     requests = []
     assert claude(tier, requests, stop="end_turn").invoke("hello").content == "**Rating**: Buy"
-    assert [r["max_tokens"] for r in requests] == [16_000]
+    assert [r["max_tokens"] for r in requests] == [20_000]
 
 
 @pytest.mark.parametrize("tier", ["deep", "quick"])
 def test_a_cut_off_text_or_tool_call_is_an_error_that_names_the_limit(tier):
     llm = claude(tier, [])
-    with pytest.raises(ReplyCutOff, match="16,?000"):
+    with pytest.raises(ReplyCutOff, match="20,?000"):
         llm.invoke("hello")
     with pytest.raises(ReplyCutOff):
         llm.bind_tools([get_stock_data]).invoke("hello")

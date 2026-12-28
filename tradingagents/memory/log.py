@@ -4,7 +4,7 @@ import contextlib
 import re
 from pathlib import Path
 
-from tradingagents.agents.rating import parse_rating
+from tradingagents.agents.rating import RATINGS_5_TIER, is_review, parse_rating
 from tradingagents.dataflows.files import locked, move_into_place
 
 
@@ -35,19 +35,21 @@ class TradingMemoryLog:
         trade_date: str,
         final_trade_decision: str,
         rating: str | None = None,
-    ) -> None:
+    ) -> str | None:
         """Append pending entry at end of propagate(). No LLM call.
 
         A run of the same ticker and date replaces an entry that is still
         pending, so that a REVIEW does not keep out the rating of a later run.
-        A settled one stays: replaced or doubled, its outcome would be lost or
-        counted twice in past context and in every aggregate over the log.
+        A REVIEW does not replace a valid rating: that rating is returned, and
+        None in every other case. A settled entry stays: replaced or doubled,
+        its outcome would be lost or counted twice in past context and in every
+        aggregate over the log.
 
         ``rating`` is the decision's own rating when the caller has it; without
         one it is read from the decision text.
         """
         if not self._log_path:
-            return
+            return None
         with locked(self._log_path):
             rating = rating or parse_rating(final_trade_decision)
             tag = f"[{trade_date} | {ticker} | {rating} | pending]"
@@ -58,10 +60,14 @@ class TradingMemoryLog:
                 tag_line = block.strip().partition("\n")[0].strip()
                 if tag_line.startswith(f"[{trade_date} | {ticker} |") and tag_line.endswith("]"):
                     if tag_line.endswith("| pending]"):
+                        pending = tag_line.split("|")[2].strip()
+                        if is_review(rating) and pending in RATINGS_5_TIER:
+                            return pending
                         self._rewrite([*blocks[:i], entry, *blocks[i + 1:]])
-                    return
+                    return None
             with open(self._log_path, "a", encoding="utf-8") as f:
                 f.write(entry + self._SEPARATOR)
+        return None
 
     def settling(self, wait: bool = True):
         """Hold the log for one settlement pass at a time, across threads and processes.
