@@ -368,7 +368,25 @@ def _priced_in_dollars(symbol: str) -> bool:
 
 
 def _no_size(reason: str) -> dict:
-    return {"shares": None, "reason": reason, "account_value": None, "max_price": None, "limits": []}
+    return {"shares": None, "reason": reason, "account_value": None, "max_price": None, "max_price_by": None,
+            "limits": []}
+
+
+def _highest_price(entry: float, limits: dict, sized: dict, stop: float, target: float) -> tuple[float, str]:
+    """The most to pay for a share, rounded down to a cent, and which limit sets it.
+
+    ``sized`` has the highest price each limit of the size allows. The stop and the target do not move
+    with the price paid, so a higher one also brings rules 2 and 3 nearer. The entry passes them all.
+    """
+    share, ratio = 1 - limits["max_stop_pct"] / 100, limits["min_reward_risk"]
+    highest = {
+        **sized,
+        "rule 2, the distance to the stop": stop / share if share > 0 else math.inf,
+        "rule 3, reward to risk": (target + ratio * stop) / (1 + ratio),
+    }
+    top = min(highest.values())
+    return (max(entry, math.floor(top * 100 + _EPSILON) / 100),
+            " and ".join(name for name, price in highest.items() if price <= top + _EPSILON))
 
 
 def position_size(state: dict, close: float, close_of: Callable[[str], float | None], limits: dict) -> dict:
@@ -400,7 +418,7 @@ def position_size(state: dict, close: float, close_of: Callable[[str], float | N
     if unpriced := [p.ticker for p, price in zip(held, prices, strict=True) if price is None]:
         return _no_size(f"No current close was found for {', '.join(unpriced)}, so the account value is not known.")
 
-    entry, stop = state["levels"]["entry"]["value"], state["levels"]["stop"]["value"]
+    entry, stop, target = (state["levels"][kind]["value"] for kind in ("entry", "stop", "target"))
     account = book.cash + math.fsum(p.quantity * price for p, price in zip(held, prices, strict=True))
     already = math.fsum(p.quantity * close for p in held if id(p) in own)
     risk, most = account * limits["risk_per_trade_pct"] / 100, account * limits["max_position_pct"] / 100
@@ -419,9 +437,14 @@ def position_size(state: dict, close: float, close_of: Callable[[str], float | N
     count = min(n for _, n, _, _ in found)
     reason = (f"Set by {' and '.join(name for name, n, _, _ in found if n == count)}." if count
               else f"0 shares: {'; '.join(why for _, n, why, _ in found if n == 0)}.")
-    # The highest price at which this many shares keep within all three, rounded down to a cent. The
-    # entry does by construction. What is held counts at the last close, as it does above.
-    top = min(stop + risk / count, (most - already) / count, book.cash / count) if count else None
+    price = by = None
+    if count:
+        price, by = _highest_price(entry, limits, {
+            # What is held counts at the last close, as it does above.
+            "the risk limit": stop + risk / count,
+            "the maximum position": (most - already) / count,
+            "cash": book.cash / count,
+        }, stop, target)
     return {"shares": count, "reason": reason, "account_value": round(account, 2),
-            "max_price": None if top is None else max(entry, math.floor(top * 100 + _EPSILON) / 100),
+            "max_price": price, "max_price_by": by,
             "limits": [{"limit": name, "shares": n, "inputs": inputs} for name, n, _, inputs in found]}

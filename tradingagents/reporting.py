@@ -43,12 +43,13 @@ def verdict_rows(final_state: dict) -> list[tuple[str, str]]:
         rows.append((f"Veto {veto['result']}", f"{veto['agent']}{said} ({veto['why']}{no_effect})"))
     rows += [("Warning", warning) for warning in verdict["warnings"]]
     if size := verdict["size"]:
-        most = ""
+        parts = [f"no size. {size['reason']}" if size["shares"] is None
+                 else f"{size['shares']:,} shares. {size['reason']}"]
         if top := size.get("max_price"):    # a run logged before there was one has none
             # In full when it has more than two decimals: rounded up, it would pass a limit.
-            most = f", do not pay more than {f'{top:,.2f}' if round(top, 2) == top else f'{top:,}'} a share"
-        parts = [f"no size. {size['reason']}" if size["shares"] is None
-                 else f"{size['shares']:,} shares{most}. {size['reason']}"]
+            most = f"{top:,.2f}" if round(top, 2) == top else f"{top:,}"
+            by = size.get("max_price_by")
+            parts.append(f"Do not pay more than {most} a share" + (f", set by {by}." if by else "."))
         if size["account_value"] is not None:
             parts.append(f"Account value {size['account_value']:,.2f}.")
         parts += [f"{part['limit'].capitalize()}: {part['shares']:,} ({part['inputs']})." for part in size["limits"]]

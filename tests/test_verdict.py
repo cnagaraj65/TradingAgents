@@ -588,47 +588,91 @@ def test_a_first_share_that_is_too_dear_is_not_called_a_full_position(today):
     assert "already" not in result["reason"] and "one share costs more than the maximum position" in result["reason"]
 
 
-@pytest.mark.parametrize("change, price", [
-    ({"cash": 101_000}, 100.19),        # 126 shares: 12,625 / 126 = 100.198, the maximum position, rounded down
-    ({"cash": 100_000, "stop": 92.7}, 100.05),              # 102 shares: 92.70 + 750 / 102 = 100.0529
-    ({"positions": [("AAA", 1900)], "cash": 10_050, "closes": {"AAA": 100.0}}, 100.5),      # 100 shares: cash
-    ({"positions": [("TEST", 50), ("AAA", 1650)], "cash": 30_000, "closes": {"AAA": 100.0}}, 100.0),
-    ({"cash": 1_000}, 102.5),           # one share: 95 + 7.50, the risk limit
-    ({"cash": 100_000, "entry": 0.0534, "stop": 0.0514}, 0.0534),   # never rounded to below the entry
+STOP_RULE, REWARD_RULE = "rule 2, the distance to the stop", "rule 3, reward to risk"
+
+
+@pytest.mark.parametrize("change, price, by", [
+    # 126 shares: 12,625 / 126 = 100.198, rounded down
+    ({"cash": 101_000}, 100.19, "the maximum position"),
+    # 102 shares: 92.70 + 750 / 102 = 100.0529
+    ({"cash": 100_000, "stop": 92.7, "target": 125}, 100.05, "the risk limit"),
+    ({"positions": [("AAA", 1900)], "cash": 10_050, "closes": {"AAA": 100.0}}, 100.5, "cash"),      # 100 shares
+    ({"positions": [("TEST", 50), ("AAA", 1650)], "cash": 30_000, "closes": {"AAA": 100.0}}, 100.0, "the maximum position"),
+    # One share. The risk limit alone would allow 95 + 7.50 = 102.50, and (115 - 102.5) / 7.5 is 1.67 to 1.
+    ({"cash": 1_000}, 100.71, REWARD_RULE),         # (115 + 2.5 x 95) / 3.5 = 100.714
+    ({"cash": 1_000, "stop": 92.5, "target": 200}, 100.0, "the risk limit"),
+    ({"cash": 1_100, "stop": 92.1, "target": 200}, 100.10, STOP_RULE),      # 92.10 / 0.92 = 100.1087
+    # Never below the entry, whatever rounding down to a cent gives.
+    ({"cash": 100_000, "entry": 0.0534, "stop": 0.0514, "target": 0.0584}, 0.0534, REWARD_RULE),
+    ({"cash": 1_100, "target": 112.5}, 100.0, REWARD_RULE),                 # already exactly 2.5 to 1
+    ({"cash": 1_100, "stop": 92.0, "target": 200}, 100.0, STOP_RULE),       # already exactly 8% away
 ])
-def test_the_price_not_to_pay_more_than(today, change, price):
+def test_the_price_not_to_pay_more_than_and_what_sets_it(today, change, price, by):
     result = size(**change)
-    assert result["max_price"] == pytest.approx(price)
+    assert result["max_price"] == pytest.approx(price) and result["max_price_by"] == by
+
+
+def test_with_few_shares_the_risk_limit_alone_would_allow_a_price_that_breaks_both_rules(today):
+    trade = {"entry": 100.0, "stop": 95.0, "target": 115.0}
+    result = size(cash=2_300, **trade)              # 17.25 at risk: 2 shares by room, 3 by risk
+    n, account = result["shares"], result["account_value"]
+    assert n == 2
+    by_risk = 95 + account * 0.0075 / n             # 103.625
+    assert {"2 Stop", "3 Reward to risk"} <= set(failed(run(levels=levels(by_risk, 95.0, 115.0))))
+    top = result["max_price"]
+    assert top == 100.71 and result["max_price_by"] == REWARD_RULE
+    assert failed(run(levels=levels(top, 95.0, 115.0))) == []
+    assert failed(run(levels=levels(top + 0.01, 95.0, 115.0))) == ["3 Reward to risk"]
+
+
+def test_two_limits_that_meet_are_both_named(today):
+    # 3.5 x 100.20 = 350.70 = 113.20 + 2.5 x 95, and 100 shares for 10,020 in cash.
+    result = size([("AAA", 1900)], 10_020, closes={"AAA": 100.0}, target=113.20)
+    assert result["max_price"] == 100.2 and result["max_price_by"] == f"cash and {REWARD_RULE}"
 
 
 def test_every_limit_holds_at_that_price_and_one_fails_just_above_it(today):
-    chance = random.Random(23)
-    for _ in range(2000):
+    chance, seen = random.Random(23), set()
+    for _ in range(3000):
         entry = round(chance.uniform(2, 400), 2)
-        stop = round(entry * chance.uniform(0.9, 0.99), 2)
-        cash, held = round(chance.uniform(500, 300_000), 2), chance.randrange(0, 40)
-        result = size([("TEST", held)] if held else [], cash, entry=entry, stop=stop)
+        stop = round(entry * chance.uniform(0.925, 0.99), 2)
+        target = round(entry + (entry - stop) * chance.uniform(2.6, 8), 2)
+        cash, held = round(10 ** chance.uniform(2.7, 5.5), 2), chance.randrange(0, 40)
+        if not stop < entry or (target - entry) / (entry - stop) < 2.5:
+            continue
+        # With much of the account in another stock, cash can be the limit.
+        positions = [("TEST", held)] * bool(held) + [("AAA", 3000)] * chance.randrange(2)
+        result = size(positions, cash, closes={"AAA": 100.0}, entry=entry, stop=stop, target=target)
         n, top, account = result["shares"], result["max_price"], result["account_value"]
         if not n:
-            assert top is None
+            assert top is None and result["max_price_by"] is None
             continue
 
-        def holds(price, n=n, account=account, stop=stop, held=held, cash=cash):
+        def holds(price, n=n, account=account, stop=stop, target=target, held=held, cash=cash):
             return (n * (price - stop) <= account * 0.0075 + 0.01 and n * price + held * 100 <= account * 0.125 + 0.01
-                    and n * price <= cash + 0.01)
+                    and n * price <= cash + 0.01 and (1 - stop / price) * 100 <= 8 + 1e-6
+                    and (target - price) / (price - stop) >= 2.5 - 1e-6)
         assert top >= entry and holds(top) and not holds(top + 0.02 + 0.02 / n)
+        seen.add(result["max_price_by"])
+    assert seen >= {"the risk limit", "the maximum position", "cash", STOP_RULE, REWARD_RULE}
 
 
 @pytest.mark.parametrize("change", [{"book": False}, {"cash": 600}])
 def test_no_shares_means_no_price_to_pay(today, change):
-    assert size(**change)["max_price"] is None
+    result = size(**change)
+    assert result["max_price"] is None and result["max_price_by"] is None
 
 
-def test_the_size_line_shows_the_price_beside_the_shares(today):
-    state = {"verdict": {**run(), "size": size(cash=100_000, stop=92.7)}}
-    assert dict(verdict_rows(state))["Size"].startswith("102 shares, do not pay more than 100.05 a share. Set by")
-    logged_before = {k: v for k, v in size().items() if k != "max_price"}
-    assert "do not pay" not in dict(verdict_rows({"verdict": {**run(), "size": logged_before}}))["Size"]
+def test_the_size_line_shows_the_price_beside_the_shares_and_what_sets_it(today):
+    def line(size):
+        return dict(verdict_rows({"verdict": {**run(), "size": size}}))["Size"]
+    now = size(cash=100_000, stop=92.7, target=125)
+    assert line(now).startswith("102 shares. Set by the risk limit. "
+                                "Do not pay more than 100.05 a share, set by the risk limit.")
+    assert "Do not pay more than 100.71 a share, set by rule 3, reward to risk." in line(size(cash=1_000))
+    # Runs logged before the price, or what sets it, was recorded.
+    assert "Do not pay more than 100.05 a share. Account" in line({k: v for k, v in now.items() if k != "max_price_by"})
+    assert "not pay" not in line({k: v for k, v in now.items() if not k.startswith("max_price")})
 
 
 # --- in the run ----------------------------------------------------------------
