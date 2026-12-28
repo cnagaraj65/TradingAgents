@@ -368,7 +368,7 @@ def _priced_in_dollars(symbol: str) -> bool:
 
 
 def _no_size(reason: str) -> dict:
-    return {"shares": None, "reason": reason, "account_value": None, "limits": []}
+    return {"shares": None, "reason": reason, "account_value": None, "max_price": None, "limits": []}
 
 
 def position_size(state: dict, close: float, close_of: Callable[[str], float | None], limits: dict) -> dict:
@@ -419,5 +419,9 @@ def position_size(state: dict, close: float, close_of: Callable[[str], float | N
     count = min(n for _, n, _, _ in found)
     reason = (f"Set by {' and '.join(name for name, n, _, _ in found if n == count)}." if count
               else f"0 shares: {'; '.join(why for _, n, why, _ in found if n == 0)}.")
+    # The highest price at which this many shares keep within all three, rounded down to a cent. The
+    # entry does by construction. What is held counts at the last close, as it does above.
+    top = min(stop + risk / count, (most - already) / count, book.cash / count) if count else None
     return {"shares": count, "reason": reason, "account_value": round(account, 2),
+            "max_price": None if top is None else max(entry, math.floor(top * 100 + _EPSILON) / 100),
             "limits": [{"limit": name, "shares": n, "inputs": inputs} for name, n, _, inputs in found]}

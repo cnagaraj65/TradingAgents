@@ -3,6 +3,7 @@ new listing, the price date of a run, invented tool calls, and no prices at all.
 
 from __future__ import annotations
 
+import io
 import json
 import re
 from types import SimpleNamespace
@@ -20,6 +21,7 @@ from tradingagents.agents import schemas, tools
 from tradingagents.agents.analysts import sentiment_analyst
 from tradingagents.dataflows import date_window, router
 from tradingagents.dataflows.config import set_config
+from tradingagents.dataflows.vendors import stocktwits
 from tradingagents.dataflows.vendors.yahoo import common, market as yahoo_market
 from tradingagents.graph import trading_graph
 
@@ -139,6 +141,16 @@ def test_a_long_average_of_25_bars_is_not_available(yahoo, name, needs):
     said = f"N/A: needs {needs} daily bars, only 25 exist"
     assert indicator(name)["2026-12-24"] == said
     assert snapshot()[name] == said
+
+
+def test_the_overview_of_25_bars_gives_no_average_and_no_52_week_level(yahoo, monkeypatch):
+    """Yahoo fills these four in for any stock, and from another source than the run's prices."""
+    monkeypatch.setattr(yahoo_market.yf.Ticker, "info", {
+        **yahoo_market.yf.Ticker.info, "fiftyTwoWeekHigh": 31.0, "fiftyTwoWeekLow": 21.0,
+        "fiftyDayAverage": 26.5, "twoHundredDayAverage": 26.5})
+    text = tools.get_fundamentals.func("NEWCO", "2026-12-27", trade_date="2026-12-27")
+    assert "Market Cap: 5000000000" in text
+    assert not re.search(r"Day Average|52 Week|26\.5|31\.0|21\.0", text)
 
 
 def test_bollinger_still_works_on_the_last_bar(yahoo):
@@ -406,3 +418,26 @@ def test_a_streamed_run_without_prices_ends_in_review_too(graph, yahoo):
         merged.update(state or {})
     assert merged["final_rating"] == "REVIEW"
     g.record_decision("NEWCO", "2026-12-24", merged)
+
+
+# --- StockTwits ---------------------------------------------------------------
+
+def test_stocktwits_posts_reach_the_sentiment_analyst_in_a_run(graph, yahoo, monkeypatch):
+    """The whole way from StockTwits' answer to the prompt: this fails if a step drops the source."""
+    post = {"created_at": "2026-12-23T15:00:00Z", "body": "NEWCO lockup ends in March",
+            "user": {"username": "trader1"}, "entities": {"sentiment": {"basic": "Bearish"}}}
+    asked = []
+
+    def answer(request, **kwargs):
+        asked.append(request.full_url)
+        return io.BytesIO(json.dumps({"messages": [post]}).encode())
+    monkeypatch.setattr(stocktwits, "urlopen", answer)
+    monkeypatch.setattr(sentiment_analyst, "fetch_stocktwits_messages", stocktwits.fetch_stocktwits_messages)
+    model = Model()
+
+    graph(model).propagate("NEWCO", "2026-12-27")
+
+    assert asked == ["https://api.stocktwits.com/api/2/streams/symbol/NEWCO.json"]
+    prompt = next(text for step, text in model.seen if step == "Sentiment Analyst")
+    block = prompt.split("<start_of_stocktwits>")[1].split("<end_of_stocktwits>")[0]
+    assert "NEWCO lockup ends in March" in block and "Bearish" in block

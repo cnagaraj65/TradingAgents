@@ -7,6 +7,7 @@ import pytest
 
 from tradingagents.agents.managers.portfolio_manager import create_portfolio_manager
 from tradingagents.agents.schemas import PortfolioDecision, PortfolioRating
+from tradingagents.dataflows import files
 from tradingagents.graph.propagation import Propagator
 from tradingagents.graph.trading_graph import TradingAgentsGraph
 from tradingagents.memory import TradingMemoryLog, settlement
@@ -151,6 +152,32 @@ class TestTradingMemoryLogCore:
         entries = log.load_entries()
         assert len(entries) == 1
         assert entries[0]["pending"] is False  # the settled record is kept, not replaced
+
+    def test_a_new_run_replaces_an_entry_that_is_still_pending(self, tmp_path):
+        """A REVIEW blocked the valid rating a later run gave the same stock and date."""
+        log = make_log(tmp_path)
+        log.store_decision("NVDA", "2026-01-10", "Facts wrong.", rating="REVIEW")
+        log.store_decision("AAPL", "2026-01-10", DECISION_OVERWEIGHT)
+        log.store_decision("NVDA", "2026-01-11", DECISION_BUY)
+
+        log.store_decision("NVDA", "2026-01-10", DECISION_SELL)
+
+        entries = log.load_entries()
+        assert [(e["ticker"], e["date"], e["rating"], e["pending"]) for e in entries] == [
+            ("NVDA", "2026-01-10", "Sell", True), ("AAPL", "2026-01-10", "Overweight", True),
+            ("NVDA", "2026-01-11", "Buy", True)]
+        assert entries[0]["decision"] == DECISION_SELL.strip()
+        assert "Facts wrong." not in (tmp_path / "trading_memory.md").read_text(encoding="utf-8")
+
+    def test_a_reflection_on_a_replaced_decision_is_not_put_on_the_new_one(self, tmp_path):
+        """Another run can replace the entry while the model reflects on the old text."""
+        log = make_log(tmp_path)
+        log.store_decision("NVDA", "2026-01-10", DECISION_BUY)
+        old = log.load_entries()[0]["decision"]
+        log.store_decision("NVDA", "2026-01-10", DECISION_SELL)
+
+        assert log.update_with_outcome("NVDA", "2026-01-10", 0.05, 0.02, 5, "The buy worked.", decision=old) is False
+        assert log.load_entries()[0]["pending"]
 
     def test_batch_update_resolves_multiple_entries(self, tmp_path):
         """batch_update_with_outcomes resolves multiple pending entries in one write."""
@@ -1404,3 +1431,79 @@ def test_a_run_does_not_wait_on_another_settlement_pass(tmp_path):
     worker.join()
 
     assert elapsed < 1 and result.settled == [] and result.failed == []
+
+
+@pytest.mark.unit
+class TestALogAnotherProgramHasOpen:
+    """Windows refuses to replace a file another program has open: an indexer or a virus scanner reads
+    the log for a moment after each write, which is what made the concurrent-writers test fail at times."""
+
+    def _in_use(self, monkeypatch, times):
+        real, tried = files.os.replace, []
+
+        def replace(source, target):
+            tried.append(target)
+            if len(tried) <= times:
+                raise PermissionError(13, "Access is denied")
+            real(source, target)
+        monkeypatch.setattr(files.os, "replace", replace)
+        monkeypatch.setattr(files.time, "sleep", lambda seconds: None)
+        return tried
+
+    def _outcome(self, log):
+        return log.update_with_outcome("NVDA", "2026-01-10", 0.05, 0.02, 5, "worked", "2026-01-17")
+
+    @pytest.mark.parametrize("write", ["outcome", "batch", "new decision"])
+    def test_a_short_hold_is_waited_out(self, tmp_path, monkeypatch, write):
+        log = make_log(tmp_path)
+        log.store_decision("NVDA", "2026-01-10", DECISION_BUY)
+        tried = self._in_use(monkeypatch, times=2)
+
+        if write == "outcome":
+            assert self._outcome(log)
+        elif write == "batch":
+            log.batch_update_with_outcomes([{"ticker": "NVDA", "trade_date": "2026-01-10", "raw_return": 0.05,
+                                             "alpha_return": 0.02, "holding_days": 5, "reflection": "worked"}])
+        else:
+            log.store_decision("NVDA", "2026-01-10", DECISION_SELL)
+
+        [entry] = log.load_entries()
+        assert len(tried) == 3
+        assert (entry["rating"], entry["pending"]) == (("Sell", True) if write == "new decision" else ("Buy", False))
+
+    def test_a_long_hold_is_raised_and_leaves_the_log_as_it_was(self, tmp_path, monkeypatch):
+        log = make_log(tmp_path)
+        log.store_decision("NVDA", "2026-01-10", DECISION_BUY)
+        before = (tmp_path / "trading_memory.md").read_bytes()
+        tried = self._in_use(monkeypatch, times=10_000)
+
+        with pytest.raises(PermissionError):
+            self._outcome(log)
+
+        assert 1 < len(tried) < 100
+        assert (tmp_path / "trading_memory.md").read_bytes() == before
+        assert not list(tmp_path.glob("*.tmp"))
+
+    def test_a_reader_that_really_has_the_file_open_is_waited_out(self, tmp_path):
+        import threading
+
+        log = make_log(tmp_path)
+        log.store_decision("NVDA", "2026-01-10", DECISION_BUY)
+        reader = open(tmp_path / "trading_memory.md", encoding="utf-8")  # noqa: SIM115 - closed by the timer
+        threading.Timer(0.3, reader.close).start()
+        assert self._outcome(log)
+
+    def test_a_settlement_that_cannot_be_written_is_reported_and_stays_pending(self, tmp_path, monkeypatch):
+        log = make_log(tmp_path)
+        log.store_decision("AAPL", "2026-01-05", DECISION_BUY)
+        series = pd.Series([100.0 + i for i in range(40)], index=pd.bdate_range("2026-01-02", periods=40))
+        monkeypatch.setattr(settlement, "get_closes", _closes({"AAPL": series, "SPY": series}))
+        self._in_use(monkeypatch, times=10_000)
+        reflector = MagicMock()
+        reflector.reflect_on_final_decision.return_value = "Held up."
+
+        done = settlement.settle_pending("AAPL", log, reflector, {"holding_period_days": 5})
+
+        assert done.settled == [] and [(t, d) for t, d, _ in done.failed] == [("AAPL", "2026-01-05")]
+        assert "in use" in done.failed[0][2]
+        assert log.load_entries()[0]["pending"]

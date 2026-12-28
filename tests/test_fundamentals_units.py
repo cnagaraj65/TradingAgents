@@ -46,12 +46,10 @@ def test_each_money_figure_carries_the_currency_it_is_in():
     the income figures in the reporting currency (#1456)."""
     out = _fundamentals({"longName": "Shell plc", "currency": "GBp", "financialCurrency": "USD",
                          "marketCap": 203440193536, "trailingEps": 3.42, "bookValue": 29.1,
-                         "fiftyTwoWeekHigh": 3800.0, "fiftyDayAverage": 3500.5,
                          "totalRevenue": 296600993792, "netIncomeToCommon": 25970999296})
 
     assert "Market Cap: 203440193536 GBP" in out
     assert "EPS (TTM): 3.42 GBP" in out and "Book Value: 29.1 GBP" in out
-    assert "52 Week High: 3800.0 GBp" in out and "50 Day Average: 3500.5 GBp" in out
     assert "Revenue (TTM): 296600993792 USD" in out and "Net Income: 25970999296 USD" in out
 
 

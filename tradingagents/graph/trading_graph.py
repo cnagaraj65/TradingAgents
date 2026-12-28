@@ -1,4 +1,5 @@
 import hashlib
+import itertools
 import json
 import logging
 import os
@@ -14,6 +15,7 @@ from tradingagents.agents.context import (
     resolve_instrument_identity,
 )
 from tradingagents.agents.rating import RATING_REVIEW, run_rating
+from tradingagents.code_version import COMMIT
 from tradingagents.dataflows.config import run_config, run_config_context, set_config
 from tradingagents.dataflows.date_window import get_current_date, is_historical
 from tradingagents.dataflows.earnings import next_earnings
@@ -295,6 +297,7 @@ class TradingAgentsGraph:
         cfg = self.config
         return {
             "version": tradingagents.__version__,
+            "commit": COMMIT,
             "llm_provider": cfg.get("llm_provider"),
             "deep_think_provider": tier_provider(cfg, "deep") if cfg.get("llm_provider") else None,
             "deep_think_llm": cfg.get("deep_think_llm"),
@@ -435,10 +438,16 @@ class TradingAgentsGraph:
             return
         # The log is read back to the Portfolio Manager as lessons, so it holds the agents' own
         # rating and text. What Python's rules made of them is in the state log only.
-        self.memory_log.store_decision(
-            ticker=company_name, trade_date=trade_date, final_trade_decision=decision,
-            rating=(final_state.get("verdict") or {}).get("start") or run_rating(final_state),
-        )
+        try:
+            self.memory_log.store_decision(
+                ticker=company_name, trade_date=trade_date, final_trade_decision=decision,
+                rating=(final_state.get("verdict") or {}).get("start") or run_rating(final_state),
+            )
+        except PermissionError as exc:      # the run is finished and paid for: it is not lost over this
+            logger.warning("%s on %s could not be added to the memory log: %s", company_name, trade_date, exc)
+            final_state["memory_note"] = " ".join(filter(None, (
+                final_state.get("memory_note"),
+                "This decision is not in the memory log: another program has the file open.")))
 
     def _run_graph(self, company_name, trade_date, asset_type: str = "stock",
                    checkpoint_thread_id: str | None = None, portfolio=None,
@@ -514,7 +523,10 @@ class TradingAgentsGraph:
             context.run(stream.close)
 
     def _log_state(self, trade_date, final_state):
-        """Write a run's final state to JSON under the run's own ticker."""
+        """Write a run's final state to JSON under the run's own ticker.
+
+        A later run of the same date gets a file of its own, ``_run2`` and so on.
+        """
         entry = {
             "company_of_interest": final_state["company_of_interest"],
             "trade_date": final_state["trade_date"],
@@ -561,7 +573,12 @@ class TradingAgentsGraph:
         directory = Path(self.config["results_dir"]) / safe_ticker / "TradingAgentsStrategy_logs"
         directory.mkdir(parents=True, exist_ok=True)
 
-        log_path = directory / f"full_states_log_{trade_date}.json"
-        with open(log_path, "w", encoding="utf-8") as f:
-            # Reports can be in any language and this file is read by a person.
-            json.dump(entry, f, indent=4, ensure_ascii=False)
+        for run in itertools.count(1):
+            suffix = "" if run == 1 else f"_run{run}"
+            try:        # "x" never opens a file that exists, even one another run makes just now
+                with open(directory / f"full_states_log_{trade_date}{suffix}.json", "x", encoding="utf-8") as f:
+                    # Reports can be in any language and this file is read by a person.
+                    json.dump(entry, f, indent=4, ensure_ascii=False)
+                return
+            except FileExistsError:
+                continue

@@ -3,6 +3,7 @@
 import errno
 import logging
 import os
+import time
 import uuid
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -31,6 +32,25 @@ def replace_file(path, write: Callable[[str], None]) -> None:
     except BaseException:
         temp.unlink(missing_ok=True)
         raise
+
+
+def move_into_place(temp, path, tries: int = 20, pause: float = 0.1) -> None:
+    """Replace ``path`` with ``temp``, waiting about two seconds while another program has it open.
+
+    Windows refuses to replace an open file, and an indexer or a virus scanner
+    opens one for a moment after each write. ``locked`` cannot keep those out.
+    Past the wait the PermissionError is raised, ``path`` is as it was and
+    ``temp`` is gone.
+    """
+    for left in reversed(range(tries)):
+        try:
+            os.replace(temp, path)
+            return
+        except PermissionError:
+            if not left:
+                Path(temp).unlink(missing_ok=True)
+                raise
+            time.sleep(pause)
 
 
 @contextmanager

@@ -9,6 +9,7 @@ from typing import Annotated, Literal
 from langchain_core.tools import tool
 from langgraph.prebuilt import InjectedState
 
+from tradingagents.dataflows.config import get_config
 from tradingagents.dataflows.date_window import as_of, as_of_window
 from tradingagents.dataflows.errors import NoMarketDataError, VendorUnavailableError
 from tradingagents.dataflows.router import no_data_available, route_to_vendor, vendor_unavailable
@@ -202,16 +203,19 @@ def get_global_news(
     Retrieve global news data.
     Uses the configured news_data vendor. Defaults for look_back_days and
     limit come from DEFAULT_CONFIG (global_news_lookback_days,
-    global_news_article_limit); pass explicit values to override.
+    global_news_article_limit). limit can only be lowered.
 
     Args:
         curr_date (str): Current date in yyyy-mm-dd format
         look_back_days (int): Number of days to look back; omit to inherit config
-        limit (int): Maximum number of articles to return; omit to inherit config
+        limit (int): Maximum number of articles to return, up to the configured one; omit to inherit config
 
     Returns:
         str: A formatted string containing global news data
     """
+    if limit is not None:
+        most = get_config()["global_news_article_limit"]
+        limit = min(limit, most) if limit > 0 else most
     return route_to_vendor("get_global_news", as_of(curr_date, trade_date), look_back_days, limit)
 
 

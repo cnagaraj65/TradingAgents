@@ -5,7 +5,7 @@ import re
 from pathlib import Path
 
 from tradingagents.agents.rating import parse_rating
-from tradingagents.dataflows.files import locked
+from tradingagents.dataflows.files import locked, move_into_place
 
 
 class TradingMemoryLog:
@@ -38,26 +38,30 @@ class TradingMemoryLog:
     ) -> None:
         """Append pending entry at end of propagate(). No LLM call.
 
+        A run of the same ticker and date replaces an entry that is still
+        pending, so that a REVIEW does not keep out the rating of a later run.
+        A settled one stays: replaced or doubled, its outcome would be lost or
+        counted twice in past context and in every aggregate over the log.
+
         ``rating`` is the decision's own rating when the caller has it; without
         one it is read from the decision text.
         """
         if not self._log_path:
             return
         with locked(self._log_path):
-            # Idempotency guard: fast raw-text scan instead of full parse. Any entry
-            # for this ticker and date blocks another, pending or settled: a re-run
-            # after the outcome landed would otherwise count the same decision twice
-            # in past context and in every aggregate over the log.
-            if self._log_path.exists():
-                raw = self._log_path.read_text(encoding="utf-8")
-                for line in raw.splitlines():
-                    if line.startswith(f"[{trade_date} | {ticker} |") and line.endswith("]"):
-                        return
             rating = rating or parse_rating(final_trade_decision)
             tag = f"[{trade_date} | {ticker} | {rating} | pending]"
-            entry = f"{tag}\n\nDECISION:\n{final_trade_decision}{self._SEPARATOR}"
+            entry = f"{tag}\n\nDECISION:\n{final_trade_decision}"
+            blocks = (self._log_path.read_text(encoding="utf-8").split(self._SEPARATOR)
+                      if self._log_path.exists() else [])
+            for i, block in enumerate(blocks):
+                tag_line = block.strip().partition("\n")[0].strip()
+                if tag_line.startswith(f"[{trade_date} | {ticker} |") and tag_line.endswith("]"):
+                    if tag_line.endswith("| pending]"):
+                        self._rewrite([*blocks[:i], entry, *blocks[i + 1:]])
+                    return
             with open(self._log_path, "a", encoding="utf-8") as f:
-                f.write(entry)
+                f.write(entry + self._SEPARATOR)
 
     def settling(self, wait: bool = True):
         """Hold the log for one settlement pass at a time, across threads and processes.
@@ -143,16 +147,19 @@ class TradingMemoryLog:
         holding_days: int,
         reflection: str,
         resolution_date: str | None = None,
+        decision: str | None = None,
     ) -> bool:
         """Replace pending tag and append REFLECTION section using atomic write.
 
         Returns whether an entry was updated: False when the decision was no
-        longer pending (another pass settled it first).
+        longer pending (another pass settled it first), or is no longer the
+        ``decision`` reflected on, when given (a new run replaced it).
 
         Finds the first pending entry matching (trade_date, ticker), updates
         its tag with return figures (and the ``resolution_date`` the outcome
         became known), and appends a REFLECTION section.  Uses a temp-file +
-        os.replace() so a crash mid-write never corrupts the log.
+        os.replace() so a crash mid-write never corrupts the log.  Raises
+        PermissionError when another program keeps the log open.
         """
         if not self._log_path or not self._log_path.exists():
             return False
@@ -179,6 +186,7 @@ class TradingMemoryLog:
                     not updated
                     and tag_line.startswith(pending_prefix)
                     and tag_line.endswith("| pending]")
+                    and (decision is None or self._parse_entry(block)["decision"] == decision)
                 ):
                     fields = [f.strip() for f in tag_line[1:-1].split("|")]
                     rating = fields[2]
@@ -197,10 +205,7 @@ class TradingMemoryLog:
                 return False
 
             new_blocks = self._apply_rotation(new_blocks)
-            new_text = self._SEPARATOR.join(new_blocks)
-            tmp_path = self._log_path.with_suffix(".tmp")
-            tmp_path.write_text(new_text, encoding="utf-8")
-            tmp_path.replace(self._log_path)
+            self._rewrite(new_blocks)
             return True
 
     def batch_update_with_outcomes(self, updates: list[dict]) -> None:
@@ -251,12 +256,15 @@ class TradingMemoryLog:
                     new_blocks.append(block)
 
             new_blocks = self._apply_rotation(new_blocks)
-            new_text = self._SEPARATOR.join(new_blocks)
-            tmp_path = self._log_path.with_suffix(".tmp")
-            tmp_path.write_text(new_text, encoding="utf-8")
-            tmp_path.replace(self._log_path)
+            self._rewrite(new_blocks)
 
     # --- Helpers ---
+
+    def _rewrite(self, blocks: list[str]) -> None:
+        """Write the whole log anew. The caller holds the lock."""
+        tmp_path = self._log_path.with_suffix(".tmp")
+        tmp_path.write_text(self._SEPARATOR.join(blocks), encoding="utf-8")
+        move_into_place(tmp_path, self._log_path)
 
     @staticmethod
     def _resolved_tag(

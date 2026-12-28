@@ -72,12 +72,14 @@ def get_fundamentals(
     # 78.4 is 78.4%, a ratio of 0.78) but the margins and returns as fractions,
     # so each carries its unit.
     dividend_yield, debt_to_equity = info.get("dividendYield"), info.get("debtToEquity")
-    # Money figures come in three currencies (#1456): price levels in the quote
-    # currency, which can be a minor unit (London in pence, GBp); market cap and
-    # per-share figures in that currency's main unit (GBP), as Yahoo's own P/E
-    # and P/B are computed against them; income figures in the currency the
-    # company reports in (an ADR quotes in USD, reports in TWD), or bare when
-    # Yahoo does not say which.
+    # Money figures come in two currencies (#1456): market cap and per-share
+    # figures in the main unit (GBP) of the quote currency, which can be a minor
+    # one (London in pence, GBp), as Yahoo's own P/E and P/B are computed against
+    # them; income figures in the currency the company reports in (an ADR quotes
+    # in USD, reports in TWD), or bare when Yahoo does not say which.
+    # Yahoo's averages and 52-week levels are left out: it gives them for a stock
+    # with too little history too, and the price tools have them from the run's
+    # own prices.
     quote = info.get("currency")
     main = _MAIN_UNIT.get(quote, quote)
     reported = info.get("financialCurrency")
@@ -99,10 +101,6 @@ def get_fundamentals(
         ("Forward EPS", money("forwardEps", main)),
         ("Dividend Yield", None if dividend_yield is None else f"{dividend_yield}%"),
         ("Beta", info.get("beta")),
-        ("52 Week High", money("fiftyTwoWeekHigh", quote)),
-        ("52 Week Low", money("fiftyTwoWeekLow", quote)),
-        ("50 Day Average", money("fiftyDayAverage", quote)),
-        ("200 Day Average", money("twoHundredDayAverage", quote)),
         ("Revenue (TTM)", money("totalRevenue", reported)),
         ("Gross Profit", money("grossProfits", reported)),
         ("EBITDA", money("ebitda", reported)),

@@ -176,8 +176,14 @@ def settle_pending(ticker: str, memory_log, reflector, config: dict, wait: bool 
                 logger.warning("Reflection failed for %s on %s: %s", ticker, entry["date"], exc)
                 result.failed.append((ticker, entry["date"], f"reflection failed: {exc}"))
                 continue
-            if memory_log.update_with_outcome(ticker, entry["date"], raw, alpha, days, reflection,
-                                              resolution_date=resolution_date):
+            try:
+                updated = memory_log.update_with_outcome(ticker, entry["date"], raw, alpha, days, reflection,
+                                                         resolution_date=resolution_date, decision=entry["decision"])
+            except PermissionError as exc:
+                logger.warning("The outcome of %s on %s could not be written: %s", ticker, entry["date"], exc)
+                result.failed.append((ticker, entry["date"], f"the memory log is in use by another program: {exc}"))
+                continue
+            if updated:
                 result.settled.append((ticker, entry["date"]))
     return result
 

@@ -154,48 +154,9 @@ def test_a_worker_that_dies_without_an_exception_is_not_active_forever(monkeypat
     assert "without a result" in finish(runner.start(request())).error
 
 
-def test_the_models_are_the_ones_the_endpoint_returns(monkeypatch):
-    seen = {}
-
-    class Client:
-        def __init__(self, **kwargs):
-            self.models = self
-
-        def list(self, **kwargs):
-            seen.update(kwargs)
-            return iter([type("M", (), {"id": i})() for i in ("claude-b", "claude-a")])
-
-    monkeypatch.setattr(models.anthropic, "Anthropic", Client)
-
-    assert models.available_models() == (["claude-b", "claude-a"], None)
-
-
-@pytest.mark.parametrize("answer", [OSError("offline"), []], ids=["fails", "is-empty"])
-def test_the_two_configured_models_are_offered_when_the_listing(monkeypatch, answer):
-    class Client:
-        def __init__(self, **kwargs):
-            self.models = self
-
-        def list(self, **kwargs):
-            if isinstance(answer, Exception):
-                raise answer
-            return iter(answer)
-
-    monkeypatch.setattr(models.anthropic, "Anthropic", Client)
-
-    offered, note = models.available_models()
-
-    assert offered == [STOCKAI_CONFIG["deep_think_llm"], STOCKAI_CONFIG["quick_think_llm"]]
-    assert "stockai_config.py" in note
-
-
-@pytest.mark.parametrize("offered, expected", [
-    (["claude-x", "claude-haiku-5-5"], 1),
-    (["claude-x", "claude-haiku-5-5-20261001"], 1),      # listed under its dated name
-    (["claude-x", "claude-haiku-5-5-mini"], None),       # another model
-])
-def test_the_configured_model_is_found_in_the_list(offered, expected):
-    assert models.index_of("claude-haiku-5-5", offered) == expected
+def test_only_the_two_models_with_real_runs_are_offered():
+    assert models.OFFERED == ("claude-sonnet-5-6", "claude-haiku-5-5")
+    assert {STOCKAI_CONFIG["deep_think_llm"], STOCKAI_CONFIG["quick_think_llm"]} <= set(models.OFFERED)
 
 
 def test_a_portfolio_file_is_read_by_the_packages_loader():

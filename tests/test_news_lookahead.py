@@ -11,6 +11,7 @@ from datetime import UTC, datetime
 import pytest
 
 import tradingagents.dataflows.vendors.yahoo.news as ynews
+from tradingagents.dataflows.config import set_config
 from tradingagents.dataflows.date_window import in_window
 
 
@@ -417,3 +418,33 @@ def test_one_malformed_article_does_not_lose_the_feed(monkeypatch):
     _ticker_with([good, bad], monkeypatch)
     out = ynews.get_news_yfinance("ZS", "2026-09-20", "2026-09-23")
     assert "Kept" in out and "Also kept" in out
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("asked, given", [(60, 10), (10, 10), (3, 3), (None, 10), (0, 10), (-5, 10)])
+def test_the_model_may_ask_for_fewer_global_articles_but_never_more(monkeypatch, asked, given):
+    from tradingagents.agents import tools
+
+    articles = [{"title": f"NEWS {i}", "publisher": "P", "link": "l",
+                 "providerPublishTime": _epoch("2025-05-08")} for i in range(80)]
+    monkeypatch.setattr(ynews.yf, "Search", lambda *a, **k: type("S", (), {"news": articles})())
+    set_config({"global_news_article_limit": 10, "data_vendors": {"news_data": "yfinance"}})
+
+    out = tools.get_global_news.func("2025-05-09", 7, asked, trade_date="2025-05-09")
+
+    assert out.count("### ") == given
+
+
+@pytest.mark.unit
+def test_yahoo_company_news_is_cut_to_the_limit_after_the_date_filter(monkeypatch):
+    """Yahoo may send more than it was asked for, and articles outside the window do not count."""
+    def article(title, day):
+        return {"content": {"title": title, "summary": "", "provider": {"displayName": "Wire"},
+                            "pubDate": f"{day}T10:00:00Z"}}
+    late = [article(f"LATE {i}", "2026-09-28") for i in range(5)]
+    _ticker_with(late + [article(f"NEWS {i}", "2026-09-22") for i in range(50)], monkeypatch)
+    set_config({"news_article_limit": 20})
+
+    out = ynews.get_news_yfinance("ZS", "2026-09-20", "2026-09-23")
+
+    assert out.count("### ") == 20 and "NEWS 0 " in out and "LATE" not in out

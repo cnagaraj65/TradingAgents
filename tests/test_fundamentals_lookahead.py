@@ -118,7 +118,8 @@ class TestLiveRunUnchanged:
     def test_yfinance_current_date_returns_the_full_profile(self):
         out = _yf(_TODAY)
         for value in _LEAKY:
-            assert value in out
+            # The 52-week high is left to the price tools, on every date.
+            assert (value in out) == (value != "260.1")
         assert "withheld" not in out
 
     def test_yfinance_absent_curr_date_returns_the_full_profile(self):

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import json
+import random
 from datetime import date, timedelta
 
 import pandas as pd
@@ -25,6 +26,7 @@ from tradingagents.agents.fact_check import check_facts
 from tradingagents.agents.verdict import decide, position_size, quote_found
 from tradingagents.dataflows import date_window
 from tradingagents.portfolio import PortfolioContext
+from tradingagents.reporting import verdict_rows
 
 pytestmark = pytest.mark.unit
 
@@ -584,6 +586,49 @@ def test_zero_shares_say_why(today, change, says):
 def test_a_first_share_that_is_too_dear_is_not_called_a_full_position(today):
     result = size(cash=600)
     assert "already" not in result["reason"] and "one share costs more than the maximum position" in result["reason"]
+
+
+@pytest.mark.parametrize("change, price", [
+    ({"cash": 101_000}, 100.19),        # 126 shares: 12,625 / 126 = 100.198, the maximum position, rounded down
+    ({"cash": 100_000, "stop": 92.7}, 100.05),              # 102 shares: 92.70 + 750 / 102 = 100.0529
+    ({"positions": [("AAA", 1900)], "cash": 10_050, "closes": {"AAA": 100.0}}, 100.5),      # 100 shares: cash
+    ({"positions": [("TEST", 50), ("AAA", 1650)], "cash": 30_000, "closes": {"AAA": 100.0}}, 100.0),
+    ({"cash": 1_000}, 102.5),           # one share: 95 + 7.50, the risk limit
+    ({"cash": 100_000, "entry": 0.0534, "stop": 0.0514}, 0.0534),   # never rounded to below the entry
+])
+def test_the_price_not_to_pay_more_than(today, change, price):
+    result = size(**change)
+    assert result["max_price"] == pytest.approx(price)
+
+
+def test_every_limit_holds_at_that_price_and_one_fails_just_above_it(today):
+    chance = random.Random(23)
+    for _ in range(2000):
+        entry = round(chance.uniform(2, 400), 2)
+        stop = round(entry * chance.uniform(0.9, 0.99), 2)
+        cash, held = round(chance.uniform(500, 300_000), 2), chance.randrange(0, 40)
+        result = size([("TEST", held)] if held else [], cash, entry=entry, stop=stop)
+        n, top, account = result["shares"], result["max_price"], result["account_value"]
+        if not n:
+            assert top is None
+            continue
+
+        def holds(price, n=n, account=account, stop=stop, held=held, cash=cash):
+            return (n * (price - stop) <= account * 0.0075 + 0.01 and n * price + held * 100 <= account * 0.125 + 0.01
+                    and n * price <= cash + 0.01)
+        assert top >= entry and holds(top) and not holds(top + 0.02 + 0.02 / n)
+
+
+@pytest.mark.parametrize("change", [{"book": False}, {"cash": 600}])
+def test_no_shares_means_no_price_to_pay(today, change):
+    assert size(**change)["max_price"] is None
+
+
+def test_the_size_line_shows_the_price_beside_the_shares(today):
+    state = {"verdict": {**run(), "size": size(cash=100_000, stop=92.7)}}
+    assert dict(verdict_rows(state))["Size"].startswith("102 shares, do not pay more than 100.05 a share. Set by")
+    logged_before = {k: v for k, v in size().items() if k != "max_price"}
+    assert "do not pay" not in dict(verdict_rows({"verdict": {**run(), "size": logged_before}}))["Size"]
 
 
 # --- in the run ----------------------------------------------------------------

@@ -73,7 +73,7 @@ st.title("🤖 TradingAgents — Multi-Agent Stock Analyst")
 # What this browser tab shows. A plain dict, so that starting a run and keeping
 # it is one step Streamlit cannot interrupt between.
 if "page" not in st.session_state:
-    st.session_state["page"] = {"run": None, "doc": None, "models": models.available_models()}
+    st.session_state["page"] = {"run": None, "doc": None}
 page = st.session_state["page"]
 if page["run"] is None:
     page["run"] = runner.active_run()       # a reloaded page finds the run it left
@@ -109,20 +109,16 @@ with st.sidebar:
     )
 
     st.subheader("Model Settings")
-    offered, models_note = page["models"]
-
     def model_box(label: str, setting: str) -> str:
         configured = STOCKAI_CONFIG[setting]
-        index = models.index_of(configured, offered)
-        model = st.selectbox(label, offered, index=index or 0)
-        if index is None:
-            st.warning(f"{configured} (stockai_config.py) is not in Anthropic's model list.")
+        known = configured in models.OFFERED
+        model = st.selectbox(label, models.OFFERED, index=models.OFFERED.index(configured) if known else 0)
+        if not known:
+            st.warning(f"{configured} (stockai_config.py) is not offered here.")
         return model
 
     deep_model = model_box("Deep Think LLM", "deep_think_llm")
     quick_model = model_box("Quick Think LLM", "quick_think_llm")
-    if models_note:
-        st.warning(models_note)
 
     st.subheader("Debate Rounds")
     max_debate = st.slider("Max Debate Rounds", 1, 3, 1)
@@ -240,7 +236,9 @@ def show_result(run: runner.Run) -> None:
         for name, value in report.settings_rows(run):
             st.text(f"{name}: {value}")
 
-    st.markdown("### Final Decision")
+    st.markdown(f"### {report.decision_heading(run)}")
+    if note := report.opinion_note(run):
+        st.warning(note)
     st.markdown(report.decision_text(run))
 
     st.divider()

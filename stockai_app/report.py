@@ -73,6 +73,18 @@ def decision_text(run: Run) -> str:
     return run.final_state.get("final_trade_decision") or NO_REPORT
 
 
+def opinion_note(run: Run) -> str | None:
+    """What the Portfolio Manager's text is when Python's verdict is another one; None when they agree."""
+    agents = run.final_state.get("original_rating")
+    if not agents or agents == run.rating:
+        return None
+    return f"The agents' opinion, not the decision. The final decision is {run.rating}."
+
+
+def decision_heading(run: Run) -> str:
+    return "Agents' Opinion" if opinion_note(run) else "Final Decision"
+
+
 def has_tool_markup(final_state: dict) -> bool:
     """True if an agent that has no tools wrote tool-call markup: the results in it were invented."""
     return bool(agents_that_invented_tools(final_state))
@@ -112,6 +124,7 @@ def settings_rows(run: Run) -> list[tuple[str, str]]:
     resumed = f", resumed {run.attempts - 1} time(s)" if run.attempts > 1 else ""
     rows = [
         ("TradingAgents version", get("version")),
+        ("Git commit", get("commit")),
         ("Deep think model", get("deep_think_llm")),
         ("Quick think model", get("quick_think_llm")),
         ("Analysts", ", ".join(analyst_names(get("analysts")))),
@@ -247,7 +260,9 @@ def build_word_doc(run: Run) -> bytes:
     _md_to_doc(doc, trader_plan(run))
     doc.add_page_break()
 
-    doc.add_heading("Final Decision", level=1)
+    doc.add_heading(decision_heading(run), level=1)
+    if note := opinion_note(run):
+        doc.add_paragraph().add_run(note).bold = True
     _md_to_doc(doc, decision_text(run))
 
     buf = io.BytesIO()

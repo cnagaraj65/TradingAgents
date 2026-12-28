@@ -406,3 +406,33 @@ def test_propagate_reports_each_agent_to_the_callers_callbacks(tmp_path, monkeyp
 
     assert signal == "Overweight"
     assert {"Market Analyst", "Trader", "Portfolio Manager"} <= set(Steps.started)
+
+
+@pytest.mark.unit
+def test_a_second_run_of_the_same_date_keeps_the_first_log(tmp_path, monkeypatch, offline):
+    graph = _graph(tmp_path, monkeypatch, ScriptedModel(structured=True))
+    folder = tmp_path / "results" / "NVDA" / "TradingAgentsStrategy_logs"
+    graph.propagate("NVDA", TRADE_DATE)
+    first = (folder / f"full_states_log_{TRADE_DATE}.json").read_bytes()
+
+    graph.propagate("NVDA", TRADE_DATE)
+    graph.propagate("NVDA", TRADE_DATE)
+
+    assert sorted(p.name for p in folder.iterdir()) == [
+        f"full_states_log_{TRADE_DATE}.json", f"full_states_log_{TRADE_DATE}_run2.json",
+        f"full_states_log_{TRADE_DATE}_run3.json"]
+    assert (folder / f"full_states_log_{TRADE_DATE}.json").read_bytes() == first
+
+
+@pytest.mark.unit
+def test_a_memory_log_in_use_does_not_lose_a_finished_run(tmp_path, monkeypatch, offline):
+    graph = _graph(tmp_path, monkeypatch, ScriptedModel(structured=True))
+
+    def in_use(**kwargs):
+        raise PermissionError(13, "Access is denied")
+    monkeypatch.setattr(graph.memory_log, "store_decision", in_use)
+
+    state, rating = graph.propagate("NVDA", TRADE_DATE)
+
+    assert rating == "Overweight"
+    assert "This decision is not in the memory log" in state["memory_note"]

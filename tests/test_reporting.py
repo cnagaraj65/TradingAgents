@@ -2,10 +2,13 @@
 programmatic API alike (#1037)."""
 
 import re
+import shutil
+import subprocess
 from types import SimpleNamespace
 
 import pytest
 
+from tradingagents.code_version import code_commit
 from tradingagents.graph.trading_graph import TradingAgentsGraph
 from tradingagents.reporting import write_report_tree
 
@@ -173,3 +176,40 @@ def test_the_header_names_the_analysts_as_users_select_them(tmp_path):
     page = (tmp_path / "complete_report.html").read_text(encoding="utf-8")
     fields = re.findall(r'<span class="field">([^<]*)</span>', page)
     assert {"market", "sentiment", "news"} <= set(fields) and "social" not in page
+
+
+def _git(folder, *args):
+    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", *args],
+                   cwd=folder, check=True, capture_output=True)
+
+
+@pytest.mark.unit
+@pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
+def test_the_commit_of_the_code_is_known_and_changes_to_it_are_said(tmp_path):
+    (tmp_path / "__init__.py").write_text("a = 1\n")
+    _git(tmp_path, "init")
+    assert code_commit(tmp_path) is None            # not a file of the repository around it, such as in a venv
+    _git(tmp_path, "add", ".")
+    _git(tmp_path, "commit", "-m", "one")
+    commit = code_commit(tmp_path)
+    assert re.fullmatch("[0-9a-f]{40}", commit)
+    (tmp_path / "__init__.py").write_text("a = 2\n")
+    assert code_commit(tmp_path) == f"{commit} with uncommitted changes"
+
+
+@pytest.mark.unit
+def test_without_git_the_commit_is_not_known(monkeypatch, tmp_path):
+    def missing(*args, **kwargs):
+        raise FileNotFoundError("git")
+    monkeypatch.setattr(subprocess, "run", missing)
+    assert code_commit(tmp_path) is None
+
+
+@pytest.mark.unit
+def test_run_settings_record_the_commit(monkeypatch):
+    from tradingagents.graph import trading_graph
+
+    monkeypatch.setattr(trading_graph, "COMMIT", "abc123")
+    graph = object.__new__(trading_graph.TradingAgentsGraph)
+    graph.selected_analysts, graph.config = ("market",), {}
+    assert graph.run_settings()["commit"] == "abc123"

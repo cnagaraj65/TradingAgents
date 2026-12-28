@@ -119,7 +119,8 @@ def get_news_yfinance(
     start_dt = datetime.strptime(start_date, "%Y-%m-%d")
     end_dt = datetime.strptime(end_date, "%Y-%m-%d")
     # Keep only articles within the requested window (look-ahead safe).
-    in_range = [a for a in articles if in_window(a["pub_date"], start_dt, end_dt)]
+    # Cut after that: Yahoo may send more than it was asked for.
+    in_range = [a for a in articles if in_window(a["pub_date"], start_dt, end_dt)][:article_limit]
     if in_range:
         return (f"## {ticker}{resolved} News, from {start_date} to {end_date}:\n"
                 f"News source: Yahoo Finance\n\n{_format_articles(in_range)}")

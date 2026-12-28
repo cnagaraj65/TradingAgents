@@ -15,13 +15,14 @@ docx = pytest.importorskip("docx")
 
 from streamlit.testing.v1 import AppTest  # noqa: E402
 
-from stockai_app import models, runner  # noqa: E402
+from stockai_app import runner  # noqa: E402
+from stockai_config import STOCKAI_CONFIG  # noqa: E402
 
 pytestmark = pytest.mark.unit
 
 APP = str(Path(__file__).resolve().parents[1] / "trading_agents_app.py")
 RATINGS = ["Buy", "Overweight", "Hold", "Underweight", "Sell", "REVIEW"]
-MODELS = ["claude-opus-9", "claude-sonnet-5-6", "claude-haiku-5-5"]
+MODELS = ["claude-sonnet-5-6", "claude-haiku-5-5"]
 ANALYSTS = ["market", "social", "news", "fundamentals"]
 _connect = socket.socket.connect      # read before conftest refuses connections
 
@@ -70,7 +71,7 @@ class FakeGraph:
         return self
 
     def run_settings(self):
-        return {"version": "0.7.1", "deep_think_llm": self.config["deep_think_llm"],
+        return {"version": "0.7.1", "commit": "abc123 with uncommitted changes", "deep_think_llm": self.config["deep_think_llm"],
                 "quick_think_llm": self.config["quick_think_llm"], "analysts": self.selected,
                 "max_debate_rounds": self.config["max_debate_rounds"], "max_risk_discuss_rounds": 1,
                 "data_vendors": self.config["data_vendors"], "tool_vendors": {}}
@@ -93,7 +94,6 @@ class FakeGraph:
 def app(monkeypatch):
     """Opens the app on a graph that follows the given script."""
     monkeypatch.setattr(runner, "_active", None)
-    monkeypatch.setattr(models, "available_models", lambda: (list(MODELS), None))
 
     def open_app(*script):
         graph = FakeGraph(list(script))
@@ -348,6 +348,8 @@ def test_the_word_report_records_the_run_settings(app):
     rows = {r.cells[0].text: r.cells[1].text for r in word(at).tables[0].rows}
 
     assert rows["TradingAgents version"] == "0.7.1"
+    assert rows["Git commit"] == "abc123 with uncommitted changes"
+    assert "Git commit: abc123 with uncommitted changes" in [t.value for t in at.text]
     assert rows["Deep think model"] == "claude-sonnet-5-6"
     assert rows["Quick think model"] == "claude-haiku-5-5"
     assert rows["Analysts"] == "market, sentiment, news, fundamentals"
@@ -361,20 +363,18 @@ def test_only_listed_models_are_offered(app):
     deep, quick = at.selectbox
     assert deep.options == quick.options == MODELS
     assert (deep.value, quick.value) == ("claude-sonnet-5-6", "claude-haiku-5-5")
-    deep.select("claude-opus-9").run()
+    deep.select("claude-haiku-5-5").run()
 
     run_analysis(at)
 
-    assert graph.config["deep_think_llm"] == "claude-opus-9"
+    assert graph.config["deep_think_llm"] == "claude-haiku-5-5"
 
 
-def test_the_page_says_when_the_model_list_could_not_be_read(app, monkeypatch):
+def test_a_configured_model_the_app_does_not_offer_is_said(app, monkeypatch):
+    monkeypatch.setitem(STOCKAI_CONFIG, "deep_think_llm", "claude-opus-4-5")
     at, _ = app()
-    monkeypatch.setattr(models, "available_models", lambda: (["claude-sonnet-5-6"], "list not read"))
-
-    fresh = AppTest.from_file(APP, default_timeout=30).run()
-
-    assert "list not read" in text_of(fresh)
+    assert at.selectbox[0].value == "claude-sonnet-5-6"
+    assert "claude-opus-4-5 (stockai_config.py) is not offered here" in text_of(at)
 
 
 def test_invented_tool_results_are_flagged_on_screen_and_in_word(app):
@@ -492,6 +492,34 @@ def test_no_trade_is_the_headline_and_the_agents_rating_an_opinion(app):
     said = word_text(word(at))
     for part in ("No trade", "Overweight (opinion)", "Rule 2 Stop", "FAIL: too far.", "Earnings date unknown", "a third now"):
         assert part in said, part
+
+
+OPINION = "The agents' opinion, not the decision. The final decision is {}."
+
+
+@pytest.mark.parametrize("agents, final", [("Overweight", "No trade"), ("Buy", "REVIEW")])
+def test_the_text_below_the_badge_is_labelled_as_opinion_when_python_differs(app, agents, final):
+    at, _ = app((final_state(final_trade_decision=f"**Rating**: {agents}", original_rating=agents), final))
+    run_analysis(at)
+
+    shown = [m.value for m in at.markdown]
+    assert "### Final Decision" not in shown
+    heading = shown.index("### Agents' Opinion")
+    assert shown[heading + 1] == f"**Rating**: {agents}"
+    assert OPINION.format(final) in [w.value for w in at.warning]
+
+    paragraphs = [p.text for p in word(at).paragraphs]
+    assert "Final Decision" not in paragraphs
+    heading = paragraphs.index("Agents' Opinion")
+    assert paragraphs[heading + 1:heading + 3] == [OPINION.format(final), f"Rating: {agents}"]
+
+
+def test_the_text_keeps_its_heading_when_the_verdict_agrees(app):
+    at, _ = app((final_state(final_trade_decision="**Rating**: Buy", original_rating="Buy"), "Buy"))
+    run_analysis(at)
+    assert "### Final Decision" in [m.value for m in at.markdown]
+    assert "Final Decision" in [p.text for p in word(at).paragraphs]
+    assert "opinion" not in text_of(at) + word_text(word(at))
 
 
 @pytest.mark.parametrize("state, says", [
