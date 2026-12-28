@@ -14,6 +14,7 @@ import pytest
 from pydantic import ValidationError
 
 from tradingagents.agents.analysts.sentiment_analyst import create_sentiment_analyst
+from tradingagents.agents.context import report_or_absent
 from tradingagents.agents.managers.portfolio_manager import create_portfolio_manager
 from tradingagents.agents.managers.research_manager import create_research_manager
 from tradingagents.agents.schemas import (
@@ -254,17 +255,23 @@ class TestTraderAgent:
         assert "support $178, resistance $196" in user
         assert "Ground concrete price levels" in system
 
-    def test_empty_market_report_omits_the_section_and_grounding(self):
-        # #1167: when the market analyst wasn't selected the report is empty, so
-        # don't tell the Trader to ground levels in a report it doesn't have.
+    @pytest.mark.parametrize("empty", ["", "  \n", None])
+    def test_the_trader_is_told_when_there_is_no_market_report(self, empty):
+        # Audit of 2026-12-27, item 4: it set an entry and a stop without knowing
+        # that the price report was absent.
         captured = {}
-        state = _make_trader_state()
-        state["market_report"] = ""
-        create_trader(_structured_trader_llm(captured))(state)
+        create_trader(_structured_trader_llm(captured))(_make_trader_state() | {"market_report": empty})
         text = " ".join(m["content"] for m in captured["prompt"])
-        assert "Technical Market Report:" not in text
-        assert "Ground concrete price levels" not in text
-        assert "Proposed Investment Plan" in text  # still present
+        assert f"Technical Market Report:\n{report_or_absent('', 'market')}" in text
+        assert "Do not invent price levels" in text
+        assert "Ground concrete price levels" not in text       # there is no report to ground them in (#1167)
+        assert "Proposed Investment Plan" in text
+
+    def test_with_a_market_report_nothing_is_said_to_be_missing(self):
+        captured = {}
+        create_trader(_structured_trader_llm(captured))(_make_trader_state())
+        text = " ".join(m["content"] for m in captured["prompt"])
+        assert "No market report" not in text and "Do not invent price levels" not in text
 
     def test_falls_back_to_freetext_when_structured_unavailable(self):
         plain_response = (

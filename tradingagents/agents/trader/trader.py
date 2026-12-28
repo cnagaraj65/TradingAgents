@@ -8,6 +8,7 @@ from tradingagents.agents.context import (
     get_instrument_context_from_state,
     get_language_instruction,
     get_portfolio_context_from_state,
+    report_or_absent,
 )
 from tradingagents.agents.schemas import (
     TraderProposal,
@@ -28,8 +29,8 @@ def create_trader(llm):
         # The research plan digests the debate but loses exact price structure;
         # give the Trader the technical market report so entry/stop levels are
         # grounded in real ATR / support-resistance / current price (#1167). The
-        # report is empty when the user did not select the market analyst, so
-        # only offer it (and the grounding instruction) when it has content.
+        # report is empty when the user did not select the market analyst or it
+        # returned nothing; the Trader is told so, or it sets levels from nothing.
         market_report = (state["market_report"] or "").strip()
         portfolio_context = get_portfolio_context_from_state(state)
 
@@ -39,10 +40,13 @@ def create_trader(llm):
                 "market report's price structure -- current price, support/resistance, ATR, and "
                 "volatility -- and use the research plan for direction and strategy. "
             )
-            report_section = f"Technical Market Report:\n{market_report}\n\n"
         else:
-            grounding = ""
-            report_section = ""
+            grounding = (
+                "There is no technical market report in this run, so you do not know the current "
+                "price, support, resistance or ATR. Do not invent price levels: give an entry, a "
+                "stop-loss or a last close only when the investment plan states that number; "
+                "otherwise leave it out and say that the market report is missing. "
+            )
 
         messages = [
             {
@@ -67,7 +71,7 @@ def create_trader(llm):
                 "content": (
                     f"Here is the research team's investment plan for {company_name}. "
                     f"{instrument_context}\n\n"
-                    f"{report_section}"
+                    f"Technical Market Report:\n{report_or_absent(market_report, 'market')}\n\n"
                     f"{portfolio_context}\n\n"
                     f"Proposed Investment Plan:\n{investment_plan}\n\n"
                     "Make an informed, strategic trading decision.\n\n"
