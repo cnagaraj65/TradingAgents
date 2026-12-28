@@ -3,6 +3,7 @@
 import ast
 import sys
 import threading
+import warnings
 from pathlib import Path
 
 import pytest
@@ -10,6 +11,7 @@ import pytest
 from stockai_app import models, runner
 from stockai_config import STOCKAI_CONFIG
 from tests.test_graph_end_to_end import TRADE_DATE, ScriptedModel, _graph, offline  # noqa: F401
+from tradingagents.llm_clients.factory import create_llm_client
 
 pytestmark = pytest.mark.unit
 
@@ -154,9 +156,25 @@ def test_a_worker_that_dies_without_an_exception_is_not_active_forever(monkeypat
     assert "without a result" in finish(runner.start(request())).error
 
 
-def test_only_the_two_models_with_real_runs_are_offered():
-    assert models.OFFERED == ("claude-sonnet-5-6", "claude-haiku-5-5")
-    assert {STOCKAI_CONFIG["deep_think_llm"], STOCKAI_CONFIG["quick_think_llm"]} <= set(models.OFFERED)
+def test_the_four_current_claude_models_are_offered_with_their_prices():
+    assert [(model, models.label(model)) for model in models.OFFERED] == [
+        ("claude-sonnet-5-6", "Claude Sonnet 5.6 ($2 in / $10 out)"),
+        ("claude-opus-5-6", "Claude Opus 5.6 ($4 in / $20 out)"),
+        ("claude-fable-5-2", "Claude Fable 5.2 ($8 in / $40 out)"),
+        ("claude-haiku-5-5", "Claude Haiku 5.5 (from $0.10 in / $0.50 out)"),
+    ]
+
+
+def test_the_default_models_are_the_configured_pair():
+    assert models.DEFAULTS == {"deep_think_llm": "claude-sonnet-5-6", "quick_think_llm": "claude-haiku-5-5"}
+    assert {setting: STOCKAI_CONFIG[setting] for setting in models.DEFAULTS} == models.DEFAULTS
+
+
+@pytest.mark.parametrize("model", models.OFFERED)
+def test_an_offered_model_runs_without_the_unknown_model_warning(model):
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        create_llm_client("anthropic", model, api_key="placeholder").get_llm()
 
 
 def test_a_portfolio_file_is_read_by_the_packages_loader():

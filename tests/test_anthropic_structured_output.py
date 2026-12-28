@@ -9,8 +9,9 @@ import json
 import httpx2
 import pytest
 
+from stockai_config import STOCKAI_CONFIG
 from tradingagents.agents.managers.research_manager import create_research_manager
-from tradingagents.llm_clients.factory import create_llm_client
+from tradingagents.llm_clients.factory import build_llm_kwargs, create_llm_client
 
 PLAN = {"recommendation": "Overweight", "rationale": "Earnings.", "strategic_actions": "Build in stages."}
 STATE = {
@@ -19,7 +20,7 @@ STATE = {
 }
 
 
-def _claude(model, requests, always_prose=False):
+def _claude(model, requests, always_prose=False, **settings):
     """A client whose API answers in JSON only when asked for a schema, and in prose otherwise."""
     def answer(request):
         body = json.loads(request.content)
@@ -36,7 +37,7 @@ def _claude(model, requests, always_prose=False):
             "stop_reason": stop, "stop_sequence": None, "usage": {"input_tokens": 1, "output_tokens": 1},
         })
     http_client = httpx2.Client(transport=httpx2.MockTransport(answer))
-    return create_llm_client("anthropic", model, api_key="placeholder", http_client=http_client).get_llm()
+    return create_llm_client("anthropic", model, api_key="placeholder", http_client=http_client, **settings).get_llm()
 
 
 @pytest.mark.parametrize("model", ["claude-sonnet-5-6", "claude-opus-5-5", "claude-fable-5-1"])
@@ -47,6 +48,22 @@ def test_a_model_that_refuses_forced_tools_is_asked_once_for_the_schema(model):
     assert "tools" not in requests[0]
     assert requests[0]["output_config"]["format"]["type"] == "json_schema"
     assert "Build in stages." in result["investment_plan"]
+
+
+@pytest.mark.parametrize("model", ["claude-opus-5-6", "claude-fable-5-2"])
+def test_the_dearer_models_get_the_apps_settings(model):
+    requests = []
+    llm = _claude(model, requests, **build_llm_kwargs(STOCKAI_CONFIG))
+    result = create_research_manager(llm)(STATE)
+    llm.invoke("Plain text.")
+    structured, plain = requests
+    assert structured["output_config"]["format"]["type"] == "json_schema"
+    assert "Build in stages." in result["investment_plan"]
+    for body in (structured, plain):
+        assert body["model"] == model
+        assert body["max_tokens"] == 20_000
+        assert "temperature" not in body
+        assert "tools" not in body and "tool_choice" not in body
 
 
 @pytest.mark.parametrize("model", ["claude-haiku-5-5", "claude-sonnet-5", "claude-opus-5"])

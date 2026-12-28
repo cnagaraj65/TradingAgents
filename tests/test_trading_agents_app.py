@@ -22,7 +22,8 @@ pytestmark = pytest.mark.unit
 
 APP = str(Path(__file__).resolve().parents[1] / "trading_agents_app.py")
 RATINGS = ["Buy", "Overweight", "Hold", "Underweight", "Sell", "REVIEW"]
-MODELS = ["claude-sonnet-5-6", "claude-haiku-5-5"]
+MODELS = ["Claude Sonnet 5.6 ($2 in / $10 out)", "Claude Opus 5.6 ($4 in / $20 out)",
+          "Claude Fable 5.2 ($8 in / $40 out)", "Claude Haiku 5.5 (from $0.10 in / $0.50 out)"]
 ANALYSTS = ["market", "social", "news", "fundamentals"]
 _connect = socket.socket.connect      # read before conftest refuses connections
 
@@ -363,17 +364,40 @@ def test_only_listed_models_are_offered(app):
     deep, quick = at.selectbox
     assert deep.options == quick.options == MODELS
     assert (deep.value, quick.value) == ("claude-sonnet-5-6", "claude-haiku-5-5")
-    deep.select("claude-haiku-5-5").run()
+    assert "Prices are per million tokens" in text_of(at)
+
+
+def test_the_run_and_the_word_report_get_the_exact_model_ids(app):
+    at, graph = app((final_state(), "Buy"))
+    at.selectbox[0].select("claude-fable-5-2").run()
+    at.selectbox[1].select("claude-opus-5-6").run()
 
     run_analysis(at)
 
-    assert graph.config["deep_think_llm"] == "claude-haiku-5-5"
+    assert graph.config["deep_think_llm"] == "claude-fable-5-2"
+    assert graph.config["quick_think_llm"] == "claude-opus-5-6"
+    rows = {r.cells[0].text: r.cells[1].text for r in word(at).tables[0].rows}
+    assert rows["Deep think model"] == "claude-fable-5-2"
+    assert rows["Quick think model"] == "claude-opus-5-6"
+    assert "Claude Fable 5.2" not in word_text(word(at))
 
 
-def test_a_configured_model_the_app_does_not_offer_is_said(app, monkeypatch):
-    monkeypatch.setitem(STOCKAI_CONFIG, "deep_think_llm", "claude-opus-4-5")
+def test_the_quick_box_says_that_it_makes_most_of_the_calls(app):
     at, _ = app()
-    assert at.selectbox[0].value == "claude-sonnet-5-6"
+    sidebar = list(at.sidebar.children.values())
+    quick = next(i for i, e in enumerate(sidebar) if getattr(e, "label", None) == "Quick Think LLM")
+    assert sidebar[quick + 1].type == "caption"
+    assert "about 15 of the 17 calls" in sidebar[quick + 1].value
+
+
+@pytest.mark.parametrize("box, setting, default", [
+    (0, "deep_think_llm", "claude-sonnet-5-6"),
+    (1, "quick_think_llm", "claude-haiku-5-5"),
+])
+def test_a_configured_model_the_app_does_not_offer_is_said(app, monkeypatch, box, setting, default):
+    monkeypatch.setitem(STOCKAI_CONFIG, setting, "claude-opus-4-5")
+    at, _ = app()
+    assert at.selectbox[box].value == default
     assert "claude-opus-4-5 (stockai_config.py) is not offered here" in text_of(at)
 
 

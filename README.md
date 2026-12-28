@@ -322,7 +322,7 @@ pip install -e ".[app]"
 streamlit run trading_agents_app.py
 ```
 
-One run is active at a time. A failed run is not started again by itself: its finished agents stay in the checkpoint and **Resume** continues from there. The optional portfolio file is JSON, as read by `tradingagents/portfolio.py`. The models offered are the two in `stockai_app/models.py`.
+One run is active at a time. A failed run is not started again by itself: its finished agents stay in the checkpoint and **Resume** continues from there. The optional portfolio file is JSON, as read by `tradingagents/portfolio.py`. The models offered, with their prices, are the four in `stockai_app/models.py`.
 
 After the Portfolio Manager, plain Python compares the stated prices, indicators, levels and holdings with the run's own data (`tradingagents/agents/fact_check.py`, limits under `fact_check` in `stockai_config.py`). The Trader and the Portfolio Manager each state the last close they used, which is compared too, and a supplied portfolio file is compared with what they say of cash, shares and average cost. A FAIL, or prices that cannot be read for the check, shows the rating as REVIEW; the log keeps the original beside it. A sentence that is not clearly such a claim, or not clearly about this stock, is at most a warning. A tool call or tool result written by an agent that has no tools, as a tag, as JSON or in words, is asked for again once and then is a FAIL too (`tradingagents/agents/tool_markup.py`). Without those limits, as in the package's own CLI, only invented tool calls are checked, and the rating is marked "Facts not checked".
 

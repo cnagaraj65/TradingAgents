@@ -109,16 +109,20 @@ with st.sidebar:
     )
 
     st.subheader("Model Settings")
+    st.caption("Prices are per million tokens, as of 2026-12-28.")
     def model_box(label: str, setting: str) -> str:
         configured = STOCKAI_CONFIG[setting]
         known = configured in models.OFFERED
-        model = st.selectbox(label, models.OFFERED, index=models.OFFERED.index(configured) if known else 0)
+        offered = list(models.OFFERED)
+        shown = configured if known else models.DEFAULTS[setting]
+        model = st.selectbox(label, offered, index=offered.index(shown), format_func=models.label)
         if not known:
             st.warning(f"{configured} (stockai_config.py) is not offered here.")
         return model
 
     deep_model = model_box("Deep Think LLM", "deep_think_llm")
     quick_model = model_box("Quick Think LLM", "quick_think_llm")
+    st.caption("This model makes about 15 of the 17 calls, so a dearer model here raises the cost most.")
 
     st.subheader("Debate Rounds")
     max_debate = st.slider("Max Debate Rounds", 1, 3, 1)
