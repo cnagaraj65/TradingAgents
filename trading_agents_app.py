@@ -213,7 +213,8 @@ def show_result(run: runner.Run) -> None:
         with st.expander("⚖️ Verdict: rules, vetoes, size and levels", expanded=True):
             st.table(pd.DataFrame([[literal(cell) for cell in row] for row in details], columns=("Item", "Detail")))
     if dates := report.price_dates_text(run.final_state):
-        (st.warning if run.final_state["price_check"]["close_pending"] else st.info)(dates)
+        check = run.final_state["price_check"]
+        (st.warning if check["close_pending"] or check.get("history_note") else st.info)(literal(dates))
 
     facts = report.fact_rows(run)
     with st.expander(f"🔎 Fact Check: {report.fact_summary(run)}", expanded=any(row[0] != "OK" for row in facts)):

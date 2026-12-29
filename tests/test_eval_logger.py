@@ -94,7 +94,7 @@ def lab(monkeypatch, tmp_path, yahoo):  # noqa: F811
     yahoo.bars = long_history()
     yahoo.at(f"{DATE} 18:00")
     lab.yahoo = yahoo
-    config = copy.deepcopy(DEFAULT_CONFIG)
+    lab.config = config = copy.deepcopy(DEFAULT_CONFIG)
     config.update({k: STOCKAI_CONFIG[k] for k in ("verdict", "fact_check", "reddit_enabled", "llm_provider",
                                                   "deep_think_llm", "quick_think_llm", "checkpoint_enabled")})
     for method, vendors in router.VENDOR_METHODS.items():

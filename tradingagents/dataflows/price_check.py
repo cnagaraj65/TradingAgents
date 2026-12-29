@@ -23,22 +23,24 @@ def check_prices(symbol: str, run_date: str) -> dict:
 
     ``problem`` says why the prices cannot carry a rating, else it is empty. ``note``
     says in words why the price date is not the run date; ``close_pending`` is set when
-    that is a close still to come rather than a closed market.
+    that is a close still to come rather than a closed market. ``history_note`` says whose
+    earlier prices were dropped, or that some may belong to another security (``prices``).
     """
     check = {"run_date": run_date, "price_date": None, "first_bar": None, "bars": 0,
-             "new_listing": False, "close_pending": False, "note": "", "problem": ""}
+             "new_listing": False, "close_pending": False, "note": "", "history_note": "", "problem": ""}
     try:
         data = load_ohlcv(symbol, run_date, fill_gaps=False)
     except VendorError as exc:
         return {**check, "problem": str(exc)}
 
-    days = data["Date"]
-    last_is_final = data.attrs.get("prices", {}).get("last_bar_final", True)
+    days, served = data["Date"], data.attrs.get("prices", {})
+    last_is_final = served.get("last_bar_final", True)
     completed = days if last_is_final else days.iloc[:-1]
     requested = pd.Timestamp(run_date)
     check.update(
         first_bar=f"{days.iloc[0]:%Y-%m-%d}", bars=len(data),
         new_listing=not is_cut(data) and len(data) < NEW_LISTING_DAYS,
+        history_note=served.get("history_note", ""),
     )
     if completed.empty:
         return {**check, "problem": f"{symbol} has no completed trading day on or before {run_date}"}

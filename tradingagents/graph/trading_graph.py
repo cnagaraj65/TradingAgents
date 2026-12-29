@@ -182,11 +182,12 @@ class TradingAgentsGraph:
             # another has pending nodes this graph no longer has, and one saved
             # before the Memory Log step would resume without the lessons, one saved
             # before the Price Check step without a price date, and one saved after an
-            # unchecked decision would hand its rating out. "2": one saved before the
-            # agents stated the close they used holds none to check.
+            # unchecked decision would hand its rating out. "facts 2": one saved before the
+            # agents stated the close they used holds none to check. "prices 2": one saved
+            # before may hold indicators over the bars of two securities.
             "analysts=parallel",
             "memory=parallel",
-            "prices=checked",
+            "prices=checked 2",
             "facts=checked 2",
             f"settings={digest}",
         ])
@@ -370,9 +371,10 @@ class TradingAgentsGraph:
             quote_type = (resolve_instrument_identity(symbol).get("quote_type")
                           if state.get("asset_type", "stock") == "stock" else state["asset_type"])
             update["earnings"] = next_earnings(symbol, state["trade_date"], quote_type)
-        if check["new_listing"]:
+        history = [check["history_note"], listing_sentence(check) if check["new_listing"] else ""]
+        if any(history):
             update["instrument_context"] = (
-                f"{listing_sentence(check)}\n{get_instrument_context_from_state(state)}")
+                f"{' '.join(filter(None, history))}\n{get_instrument_context_from_state(state)}")
         return update
 
     def _memory_step(self, state):

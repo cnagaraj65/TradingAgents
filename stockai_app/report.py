@@ -219,7 +219,8 @@ def build_word_doc(run: Run) -> bytes:
     signal_run.font.color.rgb = RGBColor.from_string(_RATING_COLORS.get(run.rating, "475569"))
     meta.alignment = WD_ALIGN_PARAGRAPH.CENTER
 
-    notes = (run.final_state.get("review_reason"), (run.final_state.get("price_check") or {}).get("note"))
+    check = run.final_state.get("price_check") or {}
+    notes = (run.final_state.get("review_reason"), check.get("note"), check.get("history_note"))
     for note in filter(None, notes):
         doc.add_paragraph(_NOT_XML.sub("", note)).alignment = WD_ALIGN_PARAGRAPH.CENTER
 

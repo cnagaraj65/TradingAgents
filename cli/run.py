@@ -380,7 +380,7 @@ def run_analysis(checkpoint: bool | None = None, portfolio=None, flags=None):
     # A decision nobody can read is not a position. Say so here rather than
     # leaving the run to look like a normal result.
     if dates := price_dates_text(final_state):
-        console.print(f"{dates}\n")
+        console.print(f"{escape(dates)}\n")
     if final_state.get("review_reason"):
         console.print(f"[yellow]Rating: {rating_text(final_state)}. {escape(final_state['review_reason'])}[/yellow]\n")
     elif is_review(run_rating(final_state)):

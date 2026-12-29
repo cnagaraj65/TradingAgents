@@ -63,6 +63,21 @@ def _market_day(folder: Path, day: str) -> dict:
     return bars
 
 
+def _drop_other_securities(date: str, listed: list[dict], days: dict[str, dict]) -> None:
+    """Take out of ``days`` the bars a listed ticker has from another security, by the rule of a run's
+    prices (``dataflows.prices``): another FIGI on the first day, and only what is before the list date."""
+    first = min(days)
+    now, then = polygon.figis(date), polygon.figis(first)
+    for ticker in (stock["ticker"] for stock in listed):
+        if sum(ticker in bars for bars in days.values()) < MIN_BARS:
+            continue        # not drawn in any case
+        if now.get(ticker) and then.get(ticker) and now[ticker] != then[ticker]:
+            own_from = polygon.security(ticker)["list_date"] or first
+            for day in days:
+                if day < own_from:
+                    days[day].pop(ticker, None)
+
+
 def draw(folder: Path, date: str, count: int) -> list[dict]:
     """The draw for ``date`` from Polygon. ``folder`` keeps the market days already downloaded."""
     folder.mkdir(parents=True, exist_ok=True)
@@ -73,4 +88,6 @@ def draw(folder: Path, date: str, count: int) -> list[dict]:
         day -= pd.Timedelta(days=1)
     with ThreadPoolExecutor(6) as pool:
         days = dict(zip(wanted, pool.map(lambda d: _market_day(folder, d), wanted), strict=True))
-    return choose(date, polygon.common_stocks(date), days, count)
+    listed = polygon.common_stocks(date)
+    _drop_other_securities(date, listed, days)
+    return choose(date, listed, days, count)

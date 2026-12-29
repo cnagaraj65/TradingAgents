@@ -80,12 +80,12 @@ def price_data_text(final_state: dict) -> str | None:
 
 
 def price_dates_text(final_state: dict) -> str | None:
-    """The run date and the price date, and why they differ; None for a state that does not record them."""
+    """The run date and the price date, why they differ, and whose the prices are; None for a state without them."""
     check = final_state.get("price_check")
     if not check:
         return None
     dates = f"Run date {check['run_date']}, price date {check['price_date'] or 'none'}."
-    return " ".join(part for part in (dates, check["note"]) if part)
+    return " ".join(part for part in (dates, check["note"], check.get("history_note")) if part)
 
 
 def _header(ticker: str, final_state: dict, settings: dict | None) -> str:

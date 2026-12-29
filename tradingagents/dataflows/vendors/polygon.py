@@ -8,7 +8,7 @@ Two limits of its prices, which hold for Yahoo's as well except where noted:
 - They are restated for every split up to the download; ``prices`` takes out the
   splits after the run's date. Unlike Yahoo's, they are not restated for dividends.
 - A bar belongs to a ticker, not to a company. When a ticker has been reused, one
-  series may hold bars of two companies.
+  series holds bars of two securities; ``prices`` drops the older one's (``security``).
 """
 
 import contextlib
@@ -143,6 +143,13 @@ def load_splits(symbol: str) -> list[list]:
                                 for s in client.list_splits(ticker=ticker, limit=1000)])
 
 
+def security(symbol: str, day: str | None = None) -> dict:
+    """What ``symbol`` names today, or named on ``day``: its ``name``, ``figi`` and ``list_date``, each None when not given."""
+    ticker = _us_ticker(symbol, normalize_symbol(symbol))
+    found = _ask(lambda client: client.get_ticker_details(ticker, date=day))
+    return {"name": found.name, "figi": found.composite_figi, "list_date": found.list_date}
+
+
 def _published(article) -> datetime | None:
     with contextlib.suppress(ValueError, AttributeError):
         return datetime.fromisoformat(article.published_utc.replace("Z", "+00:00"))
@@ -194,6 +201,14 @@ def common_stocks(day: str) -> list[dict]:
     if not found:
         raise NoMarketDataError("US stocks", detail=f"no listed stocks for {day}")
     return [{"ticker": t.ticker, "cik": t.cik} for t in found]
+
+
+def figis(day: str) -> dict[str, str | None]:
+    """The FIGI of every US stock and fund listed on ``day``, by ticker; None where Polygon has none."""
+    found = _ask(lambda client: list(client.list_tickers(market="stocks", active=True, date=day, limit=1000)))
+    if not found:
+        raise NoMarketDataError("US stocks", detail=f"no listed stocks for {day}")
+    return {t.ticker: t.composite_figi for t in found}
 
 
 def market_day(day: str) -> dict[str, tuple[float, float]]:

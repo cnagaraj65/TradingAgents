@@ -8,6 +8,9 @@ If it fails later the prices are unavailable; no other vendor takes over.
 Every price is on the shares of the run's date. Vendors restate past prices for each split up to
 the download, so the splits after that date are taken out again (``split_basis``).
 
+A vendor's bars belong to a ticker. Those of another security that had it before are dropped here,
+so that everything a run computes is about one security (``_own_history``).
+
 The choice belongs to a run, never to a graph: a graph is reused for many tickers
 and dates. ``price_run`` opens one, and LangGraph carries it into tool calls.
 """
@@ -15,7 +18,7 @@ and dates. ``price_run`` opens one, and LangGraph carries it into tool calls.
 import json
 import logging
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import datetime
@@ -42,6 +45,9 @@ logger = logging.getLogger(__name__)
 
 # Alpha Vantage serves its own price and indicator tools and has no loader here.
 _VENDORS = {"yfinance": yahoo, "polygon": polygon}
+
+# A close more than this many times the one before it, or less than one part in it, is a jump.
+_JUMP = 3
 
 
 class PriceRun:
@@ -138,19 +144,98 @@ def split_history(symbol: str) -> list[Split]:
     raise failure
 
 
-def _splits(name: str, symbol: str, canonical: str) -> list[Split]:
+def _once_a_day(filename: str, kind: str, request: list, ask: Callable):
+    """The answer to ``ask()``, kept in the cache folder for the rest of the day."""
     today = f"{pd.Timestamp.today():%Y-%m-%d}"
-    path = Path(get_config()["data_cache_dir"]) / f"{canonical}-{name}-splits.json"
+    path = Path(get_config()["data_cache_dir"]) / filename
     try:
         kept = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         kept = {}
     if kept.get("asked") != today:
-        found = fetch("splits", [name, canonical, today], lambda: _VENDORS[name].load_splits(symbol))
-        kept = {"asked": today, "splits": found}
+        kept = {"asked": today, kind: fetch(kind, [*request, today], ask)}
         path.parent.mkdir(parents=True, exist_ok=True)
         replace_file(path, lambda temp: Path(temp).write_text(json.dumps(kept), encoding="utf-8"))
-    return sorted((Split(day, ratio) for day, ratio in kept["splits"]), key=lambda s: s.day)
+    return kept[kind]
+
+
+def _splits(name: str, symbol: str, canonical: str) -> list[Split]:
+    found = _once_a_day(f"{canonical}-{name}-splits.json", "splits", [name, canonical],
+                        lambda: _VENDORS[name].load_splits(symbol))
+    return sorted((Split(day, ratio) for day, ratio in found), key=lambda s: s.day)
+
+
+def _security(symbol: str, canonical: str, day: str = "") -> dict:
+    """What the ticker names today, or named on ``day``; see ``polygon.security``."""
+    return _once_a_day(f"{canonical}-polygon-security{day and '-' + day}.json", "security", [canonical, day],
+                       lambda: polygon.security(symbol, day or None))
+
+
+def _own_history(data: pd.DataFrame, symbol: str, canonical: str, known: dict | None) -> pd.DataFrame:
+    """``data`` without the bars of another security that had the ticker before.
+
+    ``history_note`` in the price record says what was dropped, or that bars were kept which may
+    not belong; ``own_from`` is the first day that counts. ``known`` is what the run served
+    before: its history does not change on the way.
+    """
+    served = data.attrs["prices"]
+    found = _other_security(data, served["vendor"], symbol, canonical) if known is None else {
+        key: known[key] for key in ("own_from", "history_note") if key in known}
+    served.update(found)
+    if "own_from" not in found:
+        return data
+    data = data[data["Date"] >= pd.Timestamp(found["own_from"])].copy()
+    if data.empty:
+        raise NoMarketDataError(symbol, canonical, f"{canonical} is listed since {found['own_from']}. "
+                                                   + found["history_note"])
+    return data
+
+
+def _other_security(data: pd.DataFrame, vendor: str, symbol: str, canonical: str) -> dict:
+    """``own_from`` and ``history_note`` for ``data``, or {} when nothing says that it holds two securities.
+
+    A list date alone proves nothing: a company that changed its ticker or exchange may have a
+    later one than its first bar. Only another FIGI on the last day before it does. Without that
+    answer a jump in the closes is all there is to go by, and it is a warning, not a reason to cut.
+    """
+    if vendor == "polygon":     # Yahoo does not say what a ticker named on an earlier day
+        try:
+            now = _security(symbol, canonical)
+            older = data["Date"][data["Date"] < pd.Timestamp(now["list_date"])] if now["list_date"] else data["Date"][:0]
+            if now["figi"] and not older.empty:
+                then = _security(symbol, canonical, f"{older.iloc[-1]:%Y-%m-%d}")
+                if then["figi"] == now["figi"]:
+                    return {}
+                if then["figi"]:
+                    return {"own_from": now["list_date"],
+                            "history_note": f"Earlier prices under this ticker belong to "
+                                            f"{then['name'] or 'another security'} and are not used."}
+        except VendorError as exc:
+            logger.warning("Whether %s named another security before is not known: %s", canonical, exc)
+    note = _jump_note(data, vendor, symbol, canonical)
+    return {"history_note": note} if note else {}
+
+
+def _jump_note(data: pd.DataFrame, vendor: str, symbol: str, canonical: str) -> str:
+    """The last jump in the closes that no split of its day explains, in words; "" when there is none."""
+    def jumps(before: float, after: float) -> bool:
+        return after > _JUMP * before or _JUMP * after < before
+
+    bars = data.dropna(subset=["Close"])
+    days, closes = [f"{day:%Y-%m-%d}" for day in bars["Date"]], bars["Close"].tolist()
+    found = [i for i in range(1, len(closes)) if jumps(closes[i - 1], closes[i])]
+    if not found:
+        return ""
+    try:
+        splits, why = _splits(vendor, symbol, canonical), "with no split on record"
+    except VendorError:
+        splits, why = [], "and the split history is unavailable"
+    for i in reversed(found):
+        ratio = new_for_old(s for s in splits if days[i - 1] < s.day <= days[i])
+        if jumps(closes[i - 1], closes[i] * ratio):
+            return (f"The close went from {price_text(closes[i - 1])} to {price_text(closes[i])} on {days[i]} {why}: "
+                    "prices before that day may belong to another security.")
+    return ""
 
 
 def _settled(splits: list[Split]) -> list[Split]:
@@ -217,6 +302,7 @@ def _load(vendors: list[str], symbol: str, canonical: str, as_of_date: str, fill
                 "last_bar": f"{data['Date'].iloc[-1]:%Y-%m-%d}",
                 "last_bar_final": data.attrs.pop("last_bar_final"),
             }
+            data = _own_history(data, symbol, canonical, known)
             return _put_on_basis(data, symbol, canonical, split_basis(as_of_date), known)
     if unavailable:
         raise VendorUnavailableError("; ".join(unavailable))
@@ -267,7 +353,7 @@ def _load_in_run(run: PriceRun, symbol: str, canonical: str, as_of_date: str, fi
 
 
 def source_lines(data: pd.DataFrame) -> list[str]:
-    """Who served ``data``, how it is adjusted, on which shares, and whether its last bar is final."""
+    """Who served ``data``, how it is adjusted, on which shares, whose it is, and whether its last bar is final."""
     served = data.attrs.get("prices")
     if served is None:
         return ["Price source: not recorded"]
@@ -278,6 +364,8 @@ def source_lines(data: pd.DataFrame) -> list[str]:
     else:
         lines.append(f"Split basis: NOT KNOWN. The split history is unavailable ({served['split_problem']}), so these "
                      "prices may count splits from after the date. Do not set them against per-share figures")
+    if note := served.get("history_note"):
+        lines.append(note)
     if not served["last_bar_final"]:
         lines.append(f"The {served['last_bar']} bar is NOT FINAL: its session had not closed when it was "
                      "downloaded. Its close is the latest price, not a closing price, and will change.")
@@ -296,7 +384,7 @@ def get_stock_data(symbol: str, start_date: str, end_date: str) -> str:
 
     notes = source_lines(data)
     first = data["Date"].iloc[0]
-    if start < first:
+    if start < first and "own_from" not in data.attrs["prices"]:
         notes.append(f"Prices start at {first:%Y-%m-%d}: at most five years of history are read, "
                      "so earlier rows are missing here, not absent from the market")
 
