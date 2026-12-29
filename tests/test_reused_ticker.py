@@ -1,8 +1,9 @@
 """A ticker used before by another security: a run reads the prices of today's one only.
 
 SPCX was "The SPAC and New Issue ETF" at about $22 until April 2026 and is SpaceX since
-2026-06-12, at about $150. Joined, the two gave a 200-day average of 106 for SpaceX. The names,
-FIGIs and dates here are the ones Massive gives; every request goes to a fake.
+2026-06-12, at about $150. Joined, the two gave a 200-day average of 106 for SpaceX. A company
+listed long before can take over a ticker too, as BNY Mellon did, and then only the bars show
+where. The names, FIGIs and dates here are the ones Massive gives; every request goes to a fake.
 """
 
 from __future__ import annotations
@@ -43,7 +44,7 @@ from tradingagents.agents.tools import (
 from tradingagents.agents.verdict import NOT_TESTED, PASS, TREND, decide, verdict_limits
 from tradingagents.dataflows import prices
 from tradingagents.dataflows.config import set_config
-from tradingagents.dataflows.errors import NoMarketDataError
+from tradingagents.dataflows.errors import NoMarketDataError, VendorUnavailableError
 from tradingagents.dataflows.price_check import check_prices, listing_sentence
 from tradingagents.dataflows.price_facts import load_price_facts
 from tradingagents.dataflows.vendors import polygon
@@ -52,9 +53,14 @@ pytestmark = pytest.mark.unit
 
 TODAY = "2026-12-28"
 VENDORS = {"core_stock_apis": "polygon,yfinance", "technical_indicators": "polygon,yfinance"}
-SPACEX = SimpleNamespace(name="Space Exploration Technologies Corp. Class A Common Stock",
-                         composite_figi="BBG000NQF3Z5", list_date="2026-06-12")
-ETF = SimpleNamespace(name="The SPAC and New Issue ETF", composite_figi="BBG00YJ8L8T5", list_date="2020-12-15")
+
+
+def security(name, figi, list_date=None, cik=None):
+    return SimpleNamespace(name=name, composite_figi=figi, list_date=list_date, cik=cik)
+
+
+SPACEX = security("Space Exploration Technologies Corp. Class A Common Stock", "BBG000NQF3Z5", "2026-06-12", "0001181412")
+ETF = security("The SPAC and New Issue ETF", "BBG00YJ8L8T5", "2020-12-15")
 NOTE = "Earlier prices under this ticker belong to The SPAC and New Issue ETF and are not used."
 LIMITS = verdict_limits(STOCKAI_CONFIG["verdict"], STOCKAI_CONFIG["fact_check"])
 
@@ -208,8 +214,8 @@ def test_a_renamed_company_keeps_its_history(massive):
     """Its bars start before its list date, and one FIGI says that they are its own."""
     bars = series("2021-12-29", TODAY, 50, 100)
     client = massive(bars=bars, securities={
-        "": SimpleNamespace(name="New Name Inc.", composite_figi="BBG1", list_date="2025-01-21"),
-        "2025-01-20": SimpleNamespace(name="Old Name Inc.", composite_figi="BBG1", list_date="2015-11-19")})
+        "": security("New Name Inc.", "BBG1", "2025-01-21"),
+        "2025-01-20": security("Old Name Inc.", "BBG1", "2015-11-19")})
     check, facts = loaded("NEWN")
 
     assert client.looked_up == [None, "2025-01-20"]
@@ -219,7 +225,7 @@ def test_a_renamed_company_keeps_its_history(massive):
 
 def test_a_normal_old_stock_needs_no_second_lookup_and_no_split_request(massive):
     client = massive(bars=series("2021-12-29", TODAY, 50, 100), securities={
-        "": SimpleNamespace(name="Amazon.Com Inc", composite_figi="BBG000BVPV84", list_date="1997-05-15")})
+        "": security("Amazon.Com Inc", "BBG000BVPV84", "1997-05-15")})
     check, _ = loaded("AMZN")
 
     assert check["history_note"] == "" and check["bars"] > 1000
@@ -235,11 +241,11 @@ JUMP = ("The close went from 22.00 to 150.00 on 2026-06-12 with no split on reco
 @pytest.mark.parametrize("securities", [
     pytest.param({}, id="no_answer"),
     pytest.param({"": SPACEX}, id="no_answer_for_the_older_day"),
-    pytest.param({"": SimpleNamespace(name="S", composite_figi=None, list_date="2026-06-12"), "2026-04-06": ETF},
+    pytest.param({"": security("S", None, "2026-06-12"), "2026-04-06": ETF},
                  id="no_figi_today"),
-    pytest.param({"": SPACEX, "2026-04-06": SimpleNamespace(name="S", composite_figi=None, list_date=None)},
+    pytest.param({"": SPACEX, "2026-04-06": security("S", None, None)},
                  id="no_figi_then"),
-    pytest.param({"": SimpleNamespace(name="S", composite_figi="F", list_date=None)}, id="no_list_date"),
+    pytest.param({"": security("S", "F", None)}, id="no_list_date"),
 ])
 def test_without_an_answer_the_bars_stay_and_the_jump_is_a_warning(massive, securities):
     massive(bars=OLD_BARS + OWN_BARS, securities=securities)
@@ -263,17 +269,6 @@ def test_yahoo_prices_are_kept_with_the_warning(massive, yahoo, monkeypatch):  #
     check, _ = loaded()
     assert (check["bars"], check["history_note"]) == (len(days), JUMP)
     assert client.looked_up == []
-
-
-def test_a_ticker_taken_over_by_an_older_company_is_a_warning(massive):
-    """META was the Roundhill Ball Metaverse ETF to January 2022. Facebook, listed in 2012, took it
-    in June, so no bar is older than the list date and only the jump shows the change."""
-    bars = series("2021-12-29", "2022-01-28", 15.31, 12.31) + series("2022-06-09", TODAY, 184, 700)
-    massive(bars=bars, securities={
-        "": SimpleNamespace(name="Meta Platforms", composite_figi="BBG000MM2P62", list_date="2012-05-18")})
-    check, _ = loaded("META")
-    assert check["bars"] == len(bars)
-    assert check["history_note"].startswith("The close went from 12.31 to 184.00 on 2022-06-09 with no split")
 
 
 @pytest.mark.parametrize("before, after, new, old, warned", [
@@ -300,6 +295,183 @@ def test_a_jump_is_not_called_unexplained_when_the_splits_are_not_known(massive)
     assert "from 22.00 to 150.00 on 2026-06-12" in note and "split history is unavailable" in note
 
 
+# --- the second cut: where the bars change owner ----------------------------------------
+
+BNY_BARS = series("2021-12-29", "2026-02-06", 14, 10.2) + series("2026-05-21", TODAY, 138.98, 141.84)
+BNY = {"": security("Bank of New York Mellon Corporation", "BBG000BD8PN9", "1969-12-04", "0001390777"),
+       "2026-02-06": security("BlackRock New York Municipal Income Trust", "BBG000BZF6G2", "2001-07-27", "0001137390"),
+       "2026-05-21": security("Bank of New York Mellon Corporation", "BBG000BD8PN9")}
+OLD_META = series("2021-12-30", "2022-01-28", 15.31, 12.31)[:21]
+META = {"": security("Meta Platforms, Inc. Class A Common Stock", "BBG000MM2P62", "2012-05-18", "0001326801"),
+        "2022-01-27": security("Roundhill Ball Metaverse ETF", "BBG011J1MN62", "2021-06-30"),
+        "2022-06-09": security("Meta Platforms, Inc. Class A Common Stock", "BBG000MM2P62", None, "0001326801")}
+
+
+def belong_to(name):
+    return f"Earlier prices under this ticker belong to {name} and are not used."
+
+
+def test_bny_mellon_does_not_have_the_funds_prices(massive):
+    """A jump and a gap. With the fund's $10 in it, its 200-day average was far too low."""
+    client = massive(bars=BNY_BARS, securities=BNY)
+    check, facts = loaded("BNY")
+
+    own = len(series("2026-05-21", TODAY, 1, 2))
+    assert (check["first_bar"], check["bars"], check["new_listing"]) == ("2026-05-21", own, True)
+    assert check["history_note"] == belong_to("BlackRock New York Municipal Income Trust")
+    assert trend(facts)["result"] == NOT_TESTED and min(facts["closes"].values()) > 138
+    assert client.looked_up == [None, "2026-02-06", "2026-05-21"]
+
+
+def test_the_second_cut_holds_for_the_whole_run_and_is_kept_for_the_day(massive):
+    client = massive(bars=BNY_BARS, securities=BNY)
+    with prices.price_run(as_of=TODAY):
+        check_prices("BNY", TODAY)
+        with pytest.raises(NoMarketDataError, match="start on 2026-05-21"):
+            prices.load_ohlcv("BNY", "2026-02-02")
+        table = get_stock_data.func("BNY", "2026-01-02", TODAY, trade_date=TODAY)
+    assert belong_to("BlackRock New York Municipal Income Trust") in table and "2026-02-06" not in table
+    loaded("BNY")
+    assert client.looked_up == [None, "2026-02-06", "2026-05-21"] and client.splits_asked == 1
+
+
+def test_meta_loses_the_21_bars_of_the_old_etf_and_nothing_else(massive):
+    own = series("2022-06-09", TODAY, 184, 722)
+    assert len(OLD_META) == 21
+    massive(bars=OLD_META + own, securities=META)
+    check, facts = loaded("META")
+    assert (check["first_bar"], check["bars"], check["new_listing"]) == ("2022-06-09", len(own), False)
+    assert check["history_note"] == belong_to("Roundhill Ball Metaverse ETF")
+    assert trend(facts)["result"] == PASS
+
+
+def test_a_ticker_reused_at_a_similar_price_shows_by_its_gap(massive):
+    own = series("2026-05-21", TODAY, 10.5, 12)
+    client = massive(bars=series("2021-12-29", "2026-02-06", 14, 10.2) + own, securities=BNY)
+    check, _ = loaded("BNY")
+    assert (check["bars"], check["history_note"]) == (len(own), belong_to("BlackRock New York Municipal Income Trust"))
+    assert client.splits_asked == 0
+
+
+@pytest.mark.parametrize("bars", [
+    pytest.param(series("2021-12-29", "2026-02-06", 40, 50) + series("2026-05-21", TODAY, 49, 60), id="a_long_halt"),
+    pytest.param(series("2021-12-29", "2026-02-06", 40, 50) + series("2026-02-09", TODAY, 9, 5), id="a_collapse"),
+    pytest.param(series("2021-12-29", "2026-02-06", 40, 50) + series("2026-05-21", TODAY, 9, 5), id="both"),
+])
+def test_one_company_keeps_its_history_through_a_halt_and_a_collapse(massive, bars):
+    one = security("One Inc.", "BBG1", "2001-01-02", "1")
+    client = massive(bars=bars, securities={"": one, "2026-02-06": one, "2026-02-09": one, "2026-05-21": one})
+    check, _ = loaded("ONEC")
+    assert (check["bars"], check["history_note"]) == (len(bars), "")
+    assert len(client.looked_up) == 3
+
+
+@pytest.mark.parametrize("again, places", [("2026-06-23", 0), ("2026-06-24", 1)])
+def test_only_more_than_ten_missing_sessions_are_a_gap(massive, again, places):
+    """June 19 is a holiday: from the 8th to the 22nd there are ten sessions, to the 23rd eleven."""
+    client = massive(bars=series("2021-12-29", "2026-06-05", 50, 60) + series(again, TODAY, 60, 70),
+                     securities={"": security("One Inc.", "BBG1", "2001-01-02")})
+    note = loaded("ONEC")[0]["history_note"]
+    assert len(client.looked_up) == 1 + places and bool(note) is bool(places)
+
+
+FUND, TRUST = BNY["2026-02-06"], BNY["2026-05-21"]
+
+
+@pytest.mark.parametrize("answers", [
+    pytest.param({}, id="no_answer"),
+    pytest.param({"2026-02-06": FUND}, id="none_after"),
+    pytest.param({"2026-05-21": TRUST}, id="none_before"),
+    pytest.param({"2026-02-06": security("F", None), "2026-05-21": TRUST}, id="no_figi_before"),
+    pytest.param({"2026-02-06": FUND, "2026-05-21": security("B", None)}, id="no_figi_after"),
+])
+@pytest.mark.parametrize("bars, warning", [
+    pytest.param(BNY_BARS, "The close went from 10.20 to 138.98 on 2026-05-21 with no split on record: "
+                           "prices before that day may belong to another security.", id="jump"),
+    pytest.param(series("2021-12-29", "2026-02-06", 14, 10.2) + series("2026-05-21", TODAY, 10.5, 12),
+                 "There are no prices between 2026-02-06 and 2026-05-21: "
+                 "prices before that gap may belong to another security.", id="gap"),
+])
+def test_without_both_figis_the_bars_stay_with_a_warning(massive, bars, warning, answers):
+    massive(bars=bars, securities={"": BNY[""], **answers})
+    check, _ = loaded("BNY")
+    assert (check["bars"], check["history_note"]) == (len(bars), warning)
+
+
+def test_a_gap_in_yahoos_prices_is_a_warning(massive, yahoo, monkeypatch):  # noqa: F811
+    monkeypatch.delenv("POLYGON_API_KEY")
+    client = massive()
+    days = pd.bdate_range("2025-06-02", "2026-02-06").union(pd.bdate_range("2026-05-21", TODAY))
+    yahoo.bars = frame(days, [22.0] * len(days))
+    check, _ = loaded("BNY")
+    assert check["bars"] == len(days) and "between 2026-02-06 and 2026-05-21" in check["history_note"]
+    assert client.looked_up == []
+
+
+THREE = (series("2021-12-29", "2023-03-03", 10, 10) + series("2023-06-05", "2026-02-06", 50, 50)
+         + series("2026-05-21", TODAY, 200, 200))
+A, B = security("Old Fund", "A"), security("One Inc.", "B", "1999-01-04")
+
+
+@pytest.mark.parametrize("newer, warned", [
+    pytest.param({"2026-02-06": B, "2026-05-21": B}, False, id="the_newer_place_is_one_company"),
+    pytest.param({}, True, id="the_newer_place_is_not_known"),
+])
+def test_an_older_place_is_looked_at_when_the_newer_one_cuts_nothing(massive, newer, warned):
+    massive(bars=THREE, securities={"": B, "2023-03-03": A, "2023-06-05": B, **newer})
+    check, _ = loaded("ONEC")
+    assert check["first_bar"] == "2023-06-05" and check["history_note"].startswith(belong_to("Old Fund"))
+    assert ("from 50.00 to 200.00 on 2026-05-21" in check["history_note"]) is warned
+
+
+def test_the_newest_change_of_owner_ends_the_search(massive):
+    client = massive(bars=THREE, securities={"": B, "2026-02-06": A, "2026-05-21": B})
+    assert loaded("ONEC")[0]["first_bar"] == "2026-05-21"
+    assert "2023-03-03" not in client.looked_up
+
+
+def test_places_are_looked_for_after_a_list_date_that_cuts_nothing(massive):
+    """The company moved its listing in 2025, long after it took the ticker from a fund."""
+    massive(bars=THREE, securities={
+        "": security("One Inc.", "B", "2025-01-21"), "2025-01-20": B, "2026-02-06": B, "2026-05-21": B,
+        "2023-03-03": A, "2023-06-05": B})
+    assert loaded("ONEC")[0]["first_bar"] == "2023-06-05"
+
+
+# --- one company under a new FIGI -------------------------------------------------------
+
+@pytest.mark.parametrize("last, first, before, after, then, now, same", [
+    pytest.param("2026-05-26", "2026-05-27", 19.8, 20.06, security("Enviri Corporation", "F1", "1956-05-01", "45876"),
+                 security("Enviri Corporation", "F2", "2026-05-27", "2104052"), True, id="NVRI_same_name"),
+    pytest.param("2026-12-01", "2026-12-02", 27.78, 30.49, security("Permian Basin Royalty Trust", "F1", "1980-10-24", "319654"),
+                 security("PBT Land and Minerals, Inc.", "F2", "2026-12-02", "2142855"), True, id="PBT_traded_on"),
+    pytest.param("2026-01-30", "2026-03-31", 0.5863, 8.2, security("Nine Energy Service, Inc.", "F1", "2018-01-19", "1532286"),
+                 security("Nine Energy", "F2", "2026-03-31", "1532286"), True, id="NINE_same_filer"),
+    pytest.param("2026-01-30", "2026-03-31", 5, 8, security("Same Group plc Ordinary Shares", "F1"),
+                 security("SAME GROUP, INC. Class A Common Stock", "F2", "2026-03-31"), True, id="same_name_other_form"),
+    pytest.param("2026-02-25", "2026-02-27", 72.8, 14.75, security("Avidity Biosciences, Inc.", "F1", "2020-06-12", "1599901"),
+                 security("Atrium Therapeutics, Inc.", "F2", "2026-02-27", "2093101"), False, id="RNA_another_company"),
+    pytest.param("2026-02-26", "2026-02-27", 72.8, 14.75, security("Avidity Biosciences, Inc.", "F1"),
+                 security("Atrium Therapeutics, Inc.", "F2", "2026-02-27"), False, id="next_day_with_a_jump"),
+    pytest.param("2026-02-25", "2026-02-27", 15, 14.75, security("Avidity Biosciences, Inc.", "F1"),
+                 security("Atrium Therapeutics, Inc.", "F2", "2026-02-27"), False, id="a_missed_session"),
+])
+def test_a_restructured_company_is_not_called_another_one(massive, last, first, before, after, then, now, same):
+    own = series(first, TODAY, after, after)
+    massive(bars=series("2021-12-29", last, before, before) + own, securities={"": now, last: then})
+    check, _ = loaded("ABCD")
+    assert (check["first_bar"], check["bars"]) == (first, len(own))
+    assert check["history_note"] == (
+        f"Massive lists ABCD as a new security since {first}, and earlier prices are not used." if same
+        else belong_to(then.name))
+
+
+def test_the_second_cut_does_not_call_one_company_another_either(massive):
+    massive(bars=BNY_BARS, securities={**BNY, "2026-02-06": security("Bank of New York Mellon Corp", "F1")})
+    assert loaded("BNY")[0]["history_note"] == (
+        "Massive lists BNY as a new security since 2026-05-21, and earlier prices are not used.")
+
+
 # --- the evaluation ---------------------------------------------------------------------
 
 def test_the_logger_drops_a_stock_without_a_trend_of_its_own_before_any_paid_call(lab, massive):  # noqa: F811
@@ -321,36 +493,48 @@ def test_the_single_call_is_not_shown_the_lookup():
 
 def test_the_draw_counts_only_the_bars_of_the_security_listed_now(monkeypatch, tmp_path):
     """SPCX has traded for 138 days as SpaceX; the ETF's bars before them made it look old enough."""
-    big, listed_on = (50.0, 9_000_000), draws.SESSIONS[300 - 138]
+    big, sessions, own = (50.0, 9_000_000), draws.SESSIONS, 300 - 138
     days = draws.market({
-        "SPCX": lambda i: big if 0 < i < 110 or i >= 300 - 138 else None,   # 247 bars, 138 its own
+        "SPCX": lambda i: big if 0 < i < 110 or i >= own else None,         # 247 bars, 138 its own
+        "BNY": lambda i: (10.0, 9_000_000) if i < 110 else big if i >= own else None,
+        "GAP": lambda i: big if i < 130 or i >= own else None,              # a similar price
+        "HALT": lambda i: big if i < 130 or i >= own else None,             # the same company
+        "FELL": lambda i: (500.0, 9_000_000) if i < own else big,
+        "UNKNOWN": lambda i: big if i < 130 or i >= own else None,
+        "SMALL": lambda i: (0.1 if i < own else 9.0, 10),                   # too small to be drawn
         "RENAMED": lambda i: big, "HOLDCO": lambda i: big, "NOFIGI": lambda i: big})
     figis = {t: f"F-{t}" for bars in days.values() for t in bars} | {"NOFIGI": None}
-    then = {**figis, "SPCX": "ETF", "HOLDCO": "OLDCO", "NOFIGI": "X"}
+    then = {**figis, "SPCX": "ETF", "BNY": "FUND", "GAP": "FUND", "HOLDCO": "OLDCO", "NOFIGI": "X"}
     asked = []
 
-    def security(symbol, day=None):
+    def look_up(symbol, day=None):
         asked.append(symbol)
-        return {"name": symbol, "figi": figis[symbol],
-                "list_date": {"SPCX": listed_on, "HOLDCO": "2011-03-30"}[symbol]}
+        if symbol == "UNKNOWN":
+            raise VendorUnavailableError("down")
+        listed_on = {"SPCX": sessions[own]}.get(symbol, "2011-03-30")
+        return {"name": symbol if not day or day >= sessions[own] else f"Before {symbol}", "cik": None,
+                "figi": (figis if not day or day >= sessions[own] else then)[symbol], "list_date": listed_on}
 
     monkeypatch.setattr(universe, "last_session", lambda day: max(
-        pd.Timestamp(d) for d in draws.SESSIONS if pd.Timestamp(d) <= day))
+        pd.Timestamp(d) for d in sessions if pd.Timestamp(d) <= day))
     monkeypatch.setattr(polygon, "market_day", lambda day: days[day])
     monkeypatch.setattr(polygon, "common_stocks", lambda day: draws.listed(days))
-    monkeypatch.setattr(polygon, "figis", lambda day: {draws.DATE: figis, draws.SESSIONS[0]: then}[day])
-    monkeypatch.setattr(polygon, "security", security)
+    monkeypatch.setattr(polygon, "figis", lambda day: {draws.DATE: figis, sessions[0]: then}[day])
+    monkeypatch.setattr(polygon, "security", look_up)
+    monkeypatch.setattr(polygon, "load_splits", lambda symbol: [])
 
     drawn = {row["ticker"] for row in universe.draw(tmp_path / "market", draws.DATE, 200)}
 
-    assert "SPCX" not in drawn and {"RENAMED", "HOLDCO", "NOFIGI"} <= drawn
-    assert sorted(asked) == ["HOLDCO", "SPCX"]
+    assert not drawn & {"SPCX", "BNY", "GAP"}
+    assert {"HALT", "FELL", "UNKNOWN", "RENAMED", "HOLDCO", "NOFIGI"} <= drawn and len(drawn) == 200
+    assert set(asked) == {"SPCX", "BNY", "GAP", "HALT", "FELL", "UNKNOWN", "HOLDCO"}
 
 
 def test_the_requests_behind_the_two_lookups(monkeypatch):
     asked = draws.client(monkeypatch, get_ticker_details=SPACEX, list_tickers=[
         SimpleNamespace(ticker="SPCX", composite_figi="F1"), SimpleNamespace(ticker="LIN", composite_figi=None)])
-    assert polygon.security("SPCX") == {"name": SPACEX.name, "figi": "BBG000NQF3Z5", "list_date": "2026-06-12"}
+    assert polygon.security("SPCX") == {"name": SPACEX.name, "figi": "BBG000NQF3Z5", "list_date": "2026-06-12",
+                                        "cik": "0001181412"}
     assert polygon.security("BRK-B", "2026-04-06")["figi"] == "BBG000NQF3Z5"
     assert polygon.figis("2025-10-20") == {"SPCX": "F1", "LIN": None}
     assert asked[0][1:] == (("SPCX",), {"date": None}) and asked[1][1:] == (("BRK.B",), {"date": "2026-04-06"})

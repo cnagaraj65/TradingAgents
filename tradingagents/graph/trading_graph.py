@@ -183,11 +183,11 @@ class TradingAgentsGraph:
             # before the Memory Log step would resume without the lessons, one saved
             # before the Price Check step without a price date, and one saved after an
             # unchecked decision would hand its rating out. "facts 2": one saved before the
-            # agents stated the close they used holds none to check. "prices 2": one saved
+            # agents stated the close they used holds none to check. "prices 3": one saved
             # before may hold indicators over the bars of two securities.
             "analysts=parallel",
             "memory=parallel",
-            "prices=checked 2",
+            "prices=checked 3",
             "facts=checked 2",
             f"settings={digest}",
         ])

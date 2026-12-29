@@ -13,7 +13,9 @@ import pandas as pd
 
 from tradingagents.dataflows.errors import NoMarketDataError
 from tradingagents.dataflows.files import replace_file
+from tradingagents.dataflows.ownership import own_history
 from tradingagents.dataflows.sessions import last_session
+from tradingagents.dataflows.splits import Split
 from tradingagents.dataflows.vendors import polygon
 
 SESSIONS = 300          # read back this far, to count a stock's bars
@@ -64,18 +66,26 @@ def _market_day(folder: Path, day: str) -> dict:
 
 
 def _drop_other_securities(date: str, listed: list[dict], days: dict[str, dict]) -> None:
-    """Take out of ``days`` the bars a listed ticker has from another security, by the rule of a run's
-    prices (``dataflows.prices``): another FIGI on the first day, and only what is before the list date."""
-    first = min(days)
-    now, then = polygon.figis(date), polygon.figis(first)
-    for ticker in (stock["ticker"] for stock in listed):
-        if sum(ticker in bars for bars in days.values()) < MIN_BARS:
-            continue        # not drawn in any case
-        if now.get(ticker) and then.get(ticker) and now[ticker] != then[ticker]:
-            own_from = polygon.security(ticker)["list_date"] or first
-            for day in days:
-                if day < own_from:
+    """Take out of ``days`` the bars a ticker has from another security, by the rule of a run's prices
+    (``dataflows.ownership``). Only stocks that could be drawn are looked at, until all of those are."""
+    order = sorted(days)
+    now, then = polygon.figis(date), polygon.figis(order[0])
+    seen: set[str] = set()
+    while new := [row["ticker"] for row in rank(date, listed, days) if row["ticker"] not in seen]:
+        for ticker in new:
+            def security(day: str, ticker: str = ticker) -> dict:
+                # The list date cuts nothing from a stock that kept its FIGI, so it need not be asked for.
+                if not day and not (now.get(ticker) and then.get(ticker) and now[ticker] != then[ticker]):
+                    return {}
+                return polygon.security(ticker, day or None)
+
+            bars = [(day, days[day][ticker][0]) for day in order if ticker in days[day]]
+            found = own_history(ticker, bars, security,
+                                lambda ticker=ticker: [Split(*split) for split in polygon.load_splits(ticker)])
+            for day in order:
+                if day < found.get("own_from", ""):
                     days[day].pop(ticker, None)
+        seen.update(new)
 
 
 def draw(folder: Path, date: str, count: int) -> list[dict]:

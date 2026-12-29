@@ -9,7 +9,7 @@ Every price is on the shares of the run's date. Vendors restate past prices for 
 the download, so the splits after that date are taken out again (``split_basis``).
 
 A vendor's bars belong to a ticker. Those of another security that had it before are dropped here,
-so that everything a run computes is about one security (``_own_history``).
+so that everything a run computes is about one security (``ownership``).
 
 The choice belongs to a run, never to a graph: a graph is reused for many tickers
 and dates. ``price_run`` opens one, and LangGraph carries it into tool calls.
@@ -34,6 +34,7 @@ from tradingagents.dataflows.errors import (
     VendorUnavailableError,
 )
 from tradingagents.dataflows.files import replace_file
+from tradingagents.dataflows.ownership import own_history
 from tradingagents.dataflows.recording import fetch
 from tradingagents.dataflows.splits import Split, new_for_old
 from tradingagents.dataflows.symbols import normalize_symbol, safe_ticker_component
@@ -45,9 +46,6 @@ logger = logging.getLogger(__name__)
 
 # Alpha Vantage serves its own price and indicator tools and has no loader here.
 _VENDORS = {"yfinance": yahoo, "polygon": polygon}
-
-# A close more than this many times the one before it, or less than one part in it, is a jump.
-_JUMP = 3
 
 
 class PriceRun:
@@ -165,8 +163,8 @@ def _splits(name: str, symbol: str, canonical: str) -> list[Split]:
     return sorted((Split(day, ratio) for day, ratio in found), key=lambda s: s.day)
 
 
-def _security(symbol: str, canonical: str, day: str = "") -> dict:
-    """What the ticker names today, or named on ``day``; see ``polygon.security``."""
+def _security(symbol: str, canonical: str, day: str) -> dict:
+    """What the ticker named on ``day``, "" being today; see ``polygon.security``."""
     return _once_a_day(f"{canonical}-polygon-security{day and '-' + day}.json", "security", [canonical, day],
                        lambda: polygon.security(symbol, day or None))
 
@@ -179,63 +177,23 @@ def _own_history(data: pd.DataFrame, symbol: str, canonical: str, known: dict | 
     before: its history does not change on the way.
     """
     served = data.attrs["prices"]
-    found = _other_security(data, served["vendor"], symbol, canonical) if known is None else {
-        key: known[key] for key in ("own_from", "history_note") if key in known}
+    if known is None:
+        bars = data.dropna(subset=["Close"])
+        found = own_history(
+            canonical, list(zip(bars["Date"].dt.strftime("%Y-%m-%d"), bars["Close"].tolist(), strict=True)),
+            # Yahoo does not say what a ticker named on an earlier day.
+            (lambda day: _security(symbol, canonical, day)) if served["vendor"] == "polygon" else None,
+            lambda: _splits(served["vendor"], symbol, canonical))
+    else:
+        found = {key: known[key] for key in ("own_from", "history_note") if key in known}
     served.update(found)
     if "own_from" not in found:
         return data
     data = data[data["Date"] >= pd.Timestamp(found["own_from"])].copy()
     if data.empty:
-        raise NoMarketDataError(symbol, canonical, f"{canonical} is listed since {found['own_from']}. "
+        raise NoMarketDataError(symbol, canonical, f"its prices start on {found['own_from']}. "
                                                    + found["history_note"])
     return data
-
-
-def _other_security(data: pd.DataFrame, vendor: str, symbol: str, canonical: str) -> dict:
-    """``own_from`` and ``history_note`` for ``data``, or {} when nothing says that it holds two securities.
-
-    A list date alone proves nothing: a company that changed its ticker or exchange may have a
-    later one than its first bar. Only another FIGI on the last day before it does. Without that
-    answer a jump in the closes is all there is to go by, and it is a warning, not a reason to cut.
-    """
-    if vendor == "polygon":     # Yahoo does not say what a ticker named on an earlier day
-        try:
-            now = _security(symbol, canonical)
-            older = data["Date"][data["Date"] < pd.Timestamp(now["list_date"])] if now["list_date"] else data["Date"][:0]
-            if now["figi"] and not older.empty:
-                then = _security(symbol, canonical, f"{older.iloc[-1]:%Y-%m-%d}")
-                if then["figi"] == now["figi"]:
-                    return {}
-                if then["figi"]:
-                    return {"own_from": now["list_date"],
-                            "history_note": f"Earlier prices under this ticker belong to "
-                                            f"{then['name'] or 'another security'} and are not used."}
-        except VendorError as exc:
-            logger.warning("Whether %s named another security before is not known: %s", canonical, exc)
-    note = _jump_note(data, vendor, symbol, canonical)
-    return {"history_note": note} if note else {}
-
-
-def _jump_note(data: pd.DataFrame, vendor: str, symbol: str, canonical: str) -> str:
-    """The last jump in the closes that no split of its day explains, in words; "" when there is none."""
-    def jumps(before: float, after: float) -> bool:
-        return after > _JUMP * before or _JUMP * after < before
-
-    bars = data.dropna(subset=["Close"])
-    days, closes = [f"{day:%Y-%m-%d}" for day in bars["Date"]], bars["Close"].tolist()
-    found = [i for i in range(1, len(closes)) if jumps(closes[i - 1], closes[i])]
-    if not found:
-        return ""
-    try:
-        splits, why = _splits(vendor, symbol, canonical), "with no split on record"
-    except VendorError:
-        splits, why = [], "and the split history is unavailable"
-    for i in reversed(found):
-        ratio = new_for_old(s for s in splits if days[i - 1] < s.day <= days[i])
-        if jumps(closes[i - 1], closes[i] * ratio):
-            return (f"The close went from {price_text(closes[i - 1])} to {price_text(closes[i])} on {days[i]} {why}: "
-                    "prices before that day may belong to another security.")
-    return ""
 
 
 def _settled(splits: list[Split]) -> list[Split]:

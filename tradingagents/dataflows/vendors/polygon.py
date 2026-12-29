@@ -8,7 +8,7 @@ Two limits of its prices, which hold for Yahoo's as well except where noted:
 - They are restated for every split up to the download; ``prices`` takes out the
   splits after the run's date. Unlike Yahoo's, they are not restated for dividends.
 - A bar belongs to a ticker, not to a company. When a ticker has been reused, one
-  series holds bars of two securities; ``prices`` drops the older one's (``security``).
+  series holds bars of two securities; ``prices`` drops the older one's (``ownership``).
 """
 
 import contextlib
@@ -144,10 +144,10 @@ def load_splits(symbol: str) -> list[list]:
 
 
 def security(symbol: str, day: str | None = None) -> dict:
-    """What ``symbol`` names today, or named on ``day``: its ``name``, ``figi`` and ``list_date``, each None when not given."""
+    """What ``symbol`` names today, or named on ``day``: ``name``, ``figi``, ``list_date`` and ``cik``, None when not given."""
     ticker = _us_ticker(symbol, normalize_symbol(symbol))
     found = _ask(lambda client: client.get_ticker_details(ticker, date=day))
-    return {"name": found.name, "figi": found.composite_figi, "list_date": found.list_date}
+    return {"name": found.name, "figi": found.composite_figi, "list_date": found.list_date, "cik": found.cik}
 
 
 def _published(article) -> datetime | None:
