@@ -345,7 +345,7 @@ Prices, indicators and the verified snapshot read one source per run: the first 
 Limits to know when reading the prices:
 
 - **Prices are on the run date's split basis.** Vendors restate past prices for every split up to the download; the splits after the run date are taken out again, and every output names the basis. If the split history is unavailable, the prices are marked so and per-share figures are withheld. Yahoo's prices are also restated for dividends up to the download and Polygon's are not, so the two differ before an ex-dividend date.
-- **A reused ticker may mix companies.** Bars belong to a ticker, not to a company, so one series can hold the bars of two companies that used the same ticker.
+- **A reused ticker loses its old owner's prices, but not in every past run.** Bars from before a ticker changed hands are dropped, or kept with a warning when that cannot be checked. A run dated before a ticker changed hands may use the old owner's prices, so check the company name and the last close.
 - At most five years of history are read, ending today.
 
 ### Current holdings
