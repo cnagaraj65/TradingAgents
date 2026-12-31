@@ -59,8 +59,11 @@ def bind_structured(llm: Any, schema: type[T], agent_name: str) -> Any | None:
         return None
 
 
-def invoke_structured(structured_llm: Any | None, prompt: Any, agent_name: str) -> T | None:
+def invoke_structured(structured_llm: Any | None, prompt: Any, agent_name: str, tries: int = 1) -> T | None:
     """Run the structured call; ``None`` when there is none or it fails.
+
+    With ``tries`` above 1, a reply that does not fit the schema is asked for again in the
+    same form. Any other failure is not: the provider would most likely fail again.
 
     ``prompt`` is whatever the underlying LLM accepts (a string for chat
     invocations, a list of message dicts for chat models that take that
@@ -68,22 +71,27 @@ def invoke_structured(structured_llm: Any | None, prompt: Any, agent_name: str) 
     """
     if structured_llm is None:
         return None
-    try:
-        result = structured_llm.invoke(prompt)
-        if result is None:
-            # A thinking model can answer in plain text instead of calling
-            # the tool, leaving the parser with nothing to return. Treat it
-            # as a structured miss and fall back, with a clear reason.
-            raise ValueError("structured output returned no parsed result")
-        return result
-    except ReplyCutOff:
-        raise
-    except Exception as exc:
-        logger.warning(
-            "%s: structured-output invocation failed (%s); retrying once as free text",
-            agent_name, exc,
-        )
-        return None
+    for tries_left in range(tries - 1, -1, -1):
+        try:
+            result = structured_llm.invoke(prompt)
+            if result is None:
+                # A thinking model can answer in plain text instead of calling
+                # the tool, leaving the parser with nothing to return. Treat it
+                # as a structured miss and fall back, with a clear reason.
+                raise ValueError("structured output returned no parsed result")
+            return result
+        except ReplyCutOff:
+            raise
+        except Exception as exc:
+            # Pydantic's and LangChain's parsing errors are ValueErrors; a provider's are not.
+            again = tries_left > 0 and isinstance(exc, ValueError)
+            logger.warning(
+                "%s: structured-output invocation failed (%s); retrying once %s",
+                agent_name, exc, "in the same form" if again else "as free text",
+            )
+            if not again:
+                break
+    return None
 
 
 def invoke_structured_or_freetext(

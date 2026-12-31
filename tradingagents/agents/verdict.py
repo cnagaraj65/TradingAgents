@@ -341,21 +341,25 @@ def decide(state: dict, facts: dict | None, limits: dict) -> dict:
     if warning:
         result["warnings"].append(warning)
 
-    reasons = [f"Rule {r['rule']} failed: {r['reason']}." for r in rules if r["result"] == FAIL]
-    reasons += [f"{v['agent']} vetoed it: {v['reason']}. \"{v['quote']}\" ({v['found_in']})."
-                for v in vetoes if v["result"] == ACCEPTED]
+    failed = [f"Rule {r['rule']} failed: {r['reason']}." for r in rules if r["result"] == FAIL]
+    vetoed = [f"{v['agent']} vetoed it: {v['reason']}. \"{v['quote']}\" ({v['found_in']})."
+              for v in vetoes if v["result"] == ACCEPTED]
     conflicts = [f"The reports contradict each other, as {v['agent']} says: {veto_evidence(v)}."
                  for v in vetoes if v["result"] == CONFLICT]
-    unknown = [f"Rule {TREND} could not be tested: {rules[0]['reason']}."] if rules[0]["result"] == NOT_TESTED else []
-    if unread := list(dict.fromkeys(v["agent"] for v in vetoes if v["result"] == UNREAD)):
-        unknown.append(f"Whether {', '.join(unread)} raised a veto could not be read.")
-    if start == RATING_REVIEW or unknown:
+    untested = [f"Rule {TREND} could not be tested: {rules[0]['reason']}."] if rules[0]["result"] == NOT_TESTED else []
+    agents = list(dict.fromkeys(v["agent"] for v in vetoes if v["result"] == UNREAD))
+    unread = [f"Whether {', '.join(agents)} raised a veto could not be read."] if agents else []
+    if start == RATING_REVIEW or untested:
         result["verdict"] = RATING_REVIEW
-    elif reasons:
+    elif failed:        # whatever the unread veto said, it could not have saved the buy
+        result["verdict"] = RATING_NO_TRADE
+    elif unread:
+        result["verdict"] = RATING_REVIEW
+    elif vetoed:
         result["verdict"] = RATING_NO_TRADE
     elif conflicts:
         result["verdict"] = RATING_REVIEW
-    result["reason"] = " ".join(unknown + reasons + conflicts)
+    result["reason"] = " ".join(untested + failed + unread + vetoed + conflicts)
     return result
 
 
