@@ -31,7 +31,8 @@ def debater(llm: Any, agent: str, can_veto: bool) -> Callable[[dict, str], tuple
     def speak(state: dict, prompt: str) -> tuple[str, dict]:
         if not can_veto:
             return llm.invoke(prompt).content, {}
-        turn = invoke_structured(typed, prompt + _ASK, agent)
+        # Plain text cannot hold a veto, so an answer that does not fit the form gets a second try in it.
+        turn = invoke_structured(typed, prompt + _ASK, agent, tries=2)
         if turn is not None:
             argument, new = turn.argument, [{"agent": agent, **veto.model_dump()} for veto in turn.vetoes]
         else:

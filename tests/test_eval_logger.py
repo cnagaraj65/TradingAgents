@@ -119,7 +119,7 @@ def test_a_date_is_logged_three_times_on_the_same_data(lab):
 
     runs = lab.records("r[123]")
     assert sorted(runs) == [f"{t}/r{n}.json" for t in ("AAA", "BBB") for n in (1, 2, 3)]
-    assert {(r["status"], r["rating"], r["verdict"]) for r in runs.values()} == {("done", "Overweight", "REVIEW")}
+    assert {(r["status"], r["rating"], r["verdict"]) for r in runs.values()} == {("done", "Overweight", "No trade")}
     assert all(r["started"][:10] == r["finished"][:10] == DATE and r["attempts"] == 1 for r in runs.values())
     # Each request went to its vendor once per case, not once per repeat.
     own = [request for request in lab.asked if request[1] in ("AAA", "BBB")]
@@ -132,7 +132,7 @@ def test_a_date_is_logged_three_times_on_the_same_data(lab):
         assert len(list((home / "results").rglob("full_states_log_*.json"))) == 2
     cases, dropped = load_cases(lab.root)
     assert [c.ticker for c in cases] == ["AAA", "BBB"] and dropped == []
-    assert cases[0].trend is True and cases[0].single == ["Buy"] * 3 and cases[0].verdict == ["REVIEW"] * 3
+    assert cases[0].trend is True and cases[0].single == ["Buy"] * 3 and cases[0].verdict == ["No trade"] * 3
 
 
 def test_a_blocked_buy_says_which_rules_blocked_it(lab):
